@@ -1,0 +1,10 @@
+{
+    Filter = {
+        Bundles = (
+            "ph.telegra.Telegraph",
+            "org.telegram.TelegramEnterprise",
+            "app.swiftgram.ios",
+            "com.liquidgram.preview"
+        );
+    };
+}

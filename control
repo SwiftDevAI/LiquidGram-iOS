@@ -1,0 +1,9 @@
+Package: com.liquidgram.tweak
+Name: LiquidGram
+Version: 0.1.0
+Architecture: iphoneos-arm
+Description: Hybrid Liquid Glass x Material You UI mod for Telegram iOS with PTS-safe Anti-Delete & Message Edit History Vault.
+Maintainer: LiquidGram Team
+Author: LiquidGram Team
+Section: Tweaks
+Depends: firmware (>= 15.0)

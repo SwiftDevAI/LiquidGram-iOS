@@ -1,0 +1,164 @@
+name: Build LiquidGram iOS (Dylib + DEB + Patched IPA)
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+    inputs:
+      ipa_url:
+        description: 'URL расшифрованного Telegram.ipa для авто-инжекта (опционально)'
+        required: false
+        default: ''
+      app_name:
+        description: 'Имя приложения на домашнем экране iOS'
+        required: false
+        default: 'LiquidGram'
+      bundle_id:
+        description: 'Кастомный Bundle ID (оставьте пустым для стандартного или ph.telegra.LiquidGram для клона)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-ios:
+    name: Build Tweak (.dylib / .deb) & Patched IPA
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run MTProto Binary & Mach-O Injector Unit Tests
+        run: |
+          clang -Wall -Wextra -Werror -O2 Sources/Core/LGTLCore.c tests/test_mtproto_interceptor.c -o /tmp/test_tl
+          /tmp/test_tl
+          python3 tests/test_macho_injector.py
+
+      - name: Install Theos & iOS Packaging Dependencies
+        run: |
+          brew install ldid dpkg
+          git clone --recursive --depth=1 https://github.com/theos/theos.git "$RUNNER_TEMP/theos"
+          git clone --depth=1 https://github.com/theos/sdks.git "$RUNNER_TEMP/sdks"
+          cp -R "$RUNNER_TEMP/sdks/"*.sdk "$RUNNER_TEMP/theos/sdks/"
+          echo "THEOS=$RUNNER_TEMP/theos" >> "$GITHUB_ENV"
+
+      - name: Prepare Output Directory
+        run: mkdir -p dist
+
+      - name: Build Rootless Package (arm64 / Dopamine & Sideload Dylib)
+        run: |
+          make clean package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
+          DYLIB_FOUND=$(find .theos -name "LiquidGram.dylib" -type f | head -n 1)
+          if [ -z "$DYLIB_FOUND" ]; then
+            echo "Error: LiquidGram.dylib not found in .theos" >&2
+            exit 1
+          fi
+          cp "$DYLIB_FOUND" dist/LiquidGram.dylib
+          for deb in packages/*iphoneos-arm64*.deb; do
+            [ -f "$deb" ] && cp "$deb" dist/LiquidGram-Rootless-arm64.deb
+          done
+          echo "--- Verifying LiquidGram.dylib architecture & zero-Substrate linkage ---"
+          file dist/LiquidGram.dylib
+          otool -L dist/LiquidGram.dylib
+
+      - name: Build Rootful Package (arm / Classic Jailbreak)
+        run: |
+          rm -rf packages
+          make clean package FINALPACKAGE=1
+          for deb in packages/*iphoneos-arm.deb; do
+            [ -f "$deb" ] && cp "$deb" dist/LiquidGram-Rootful-arm.deb
+          done
+
+      - name: Build & Inject Standalone LiquidGram Sandbox Preview IPA
+        run: |
+          SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
+          mkdir -p "$RUNNER_TEMP/host_stage/Payload/LiquidGramHost.app"
+          cp HostApp/Info.plist "$RUNNER_TEMP/host_stage/Payload/LiquidGramHost.app/Info.plist"
+
+          xcrun --sdk iphoneos clang \
+            -arch arm64 \
+            -isysroot "$SDK_PATH" \
+            -miphoneos-version-min=15.0 \
+            -fobjc-arc \
+            -Wl,-headerpad_max_install_names \
+            -framework UIKit -framework Foundation -framework QuartzCore -framework CoreGraphics \
+            HostApp/main.m \
+            -o "$RUNNER_TEMP/host_stage/Payload/LiquidGramHost.app/LiquidGramHost"
+
+          (cd "$RUNNER_TEMP/host_stage" && zip -qry "$RUNNER_TEMP/base_host.ipa" Payload)
+
+          python3 scripts/patch_ipa.py \
+            --ipa "$RUNNER_TEMP/base_host.ipa" \
+            --dylib dist/LiquidGram.dylib \
+            --out dist/LiquidGram-Sandbox-Preview.ipa \
+            --name "LiquidGram Preview"
+
+      - name: Resolve Decrypted Telegram.ipa & Build Patched Telegram IPAs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_IPA_URL: ${{ github.event.inputs.ipa_url }}
+          VAR_IPA_URL: ${{ vars.TELEGRAM_IPA_URL }}
+          CUSTOM_NAME: ${{ github.event.inputs.app_name || 'LiquidGram' }}
+          CUSTOM_BUNDLE: ${{ github.event.inputs.bundle_id }}
+        run: |
+          BASE_IPA=""
+          if [ -n "$INPUT_IPA_URL" ]; then
+            echo "Downloading Telegram.ipa from workflow_dispatch input..."
+            curl -fL "$INPUT_IPA_URL" -o "$RUNNER_TEMP/Telegram.ipa"
+            BASE_IPA="$RUNNER_TEMP/Telegram.ipa"
+          elif [ -n "$VAR_IPA_URL" ]; then
+            echo "Downloading Telegram.ipa from TELEGRAM_IPA_URL repository variable..."
+            curl -fL "$VAR_IPA_URL" -o "$RUNNER_TEMP/Telegram.ipa"
+            BASE_IPA="$RUNNER_TEMP/Telegram.ipa"
+          elif gh release view base-ipa >/dev/null 2>&1; then
+            echo "Found 'base-ipa' release in repository, checking for Telegram.ipa asset..."
+            if gh release download base-ipa -p "*.ipa" -D "$RUNNER_TEMP/rel_ipa"; then
+              BASE_IPA=$(ls "$RUNNER_TEMP/rel_ipa/"*.ipa | head -n 1)
+            fi
+          fi
+
+          if [ -n "$BASE_IPA" ] && [ -f "$BASE_IPA" ]; then
+            BUNDLE_ARGS=()
+            if [ -n "$CUSTOM_BUNDLE" ]; then
+              BUNDLE_ARGS=(--bundle-id "$CUSTOM_BUNDLE")
+            fi
+
+            python3 scripts/patch_ipa.py \
+              --ipa "$BASE_IPA" \
+              --dylib dist/LiquidGram.dylib \
+              --out dist/LiquidGram-Telegram-Sideload.ipa \
+              --name "$CUSTOM_NAME" \
+              "${BUNDLE_ARGS[@]}"
+
+            python3 scripts/patch_ipa.py \
+              --ipa "$BASE_IPA" \
+              --dylib dist/LiquidGram.dylib \
+              --out dist/LiquidGram-Telegram-TrollStore.ipa \
+              --name "$CUSTOM_NAME" \
+              --keep-extensions \
+              "${BUNDLE_ARGS[@]}"
+          else
+            echo "ℹ️ Расшифрованный Telegram.ipa не передан (укажите ipa_url при ручном запуске workflow_dispatch или загрузите Telegram.ipa в релиз с тегом 'base-ipa'). Собран LiquidGram.dylib, .deb пакеты и тестовый LiquidGram-Sandbox-Preview.ipa."
+          fi
+
+      - name: Upload Build Artifacts (.dylib, .deb, .ipa)
+        uses: actions/upload-artifact@v4
+        with:
+          name: LiquidGram-iOS-Artifacts
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Publish GitHub Release (on tag push v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG_NAME="${GITHUB_REF#refs/tags/}"
+          gh release create "$TAG_NAME" dist/* \
+            --title "LiquidGram iOS $TAG_NAME" \
+            --notes "Автоматическая сборка LiquidGram iOS: гибридный интерфейс **Liquid Glass × Material You**, сохранение удалённых сообщений (PTS-safe Anti-Delete) и история редактирования сообщений."
