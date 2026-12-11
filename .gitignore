@@ -1,6 +1,10 @@
 .theos/
 packages/
 dist/
+DerivedData/
+*.xcodeproj/
+*.xcworkspace/
+LiquidGramApp/Info.plist
 *.deb
 *.dylib
 *.ipa

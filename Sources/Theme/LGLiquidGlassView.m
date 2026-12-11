@@ -77,7 +77,15 @@
 
     _contentView = [[UIView alloc] init];
     _contentView.backgroundColor = [UIColor clearColor];
+    _contentView.translatesAutoresizingMaskIntoConstraints = NO;
     [self addSubview:_contentView];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [_contentView.topAnchor constraintEqualToAnchor:self.topAnchor],
+        [_contentView.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
+        [_contentView.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+        [_contentView.trailingAnchor constraintEqualToAnchor:self.trailingAnchor]
+    ]];
 
     [self refreshAppearance];
 }
