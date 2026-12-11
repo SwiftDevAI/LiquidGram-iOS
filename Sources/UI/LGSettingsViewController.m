@@ -442,17 +442,15 @@
 }
 
 - (void)applyCustomIconTapped:(UIButton *)sender {
-    UIApplication *app = [UIApplication sharedApplication];
-    if (!app.supportsAlternateIcons) {
+    if (![UIApplication sharedApplication].supportsAlternateIcons) {
         [sender setTitle:@"✓ Основная иконка LiquidGram активна" forState:UIControlStateNormal];
         return;
     }
-    NSString *targetIcon = app.alternateIconName ? nil : @"LiquidGramGlass";
-    [app setAlternateIconName:targetIcon completionHandler:^(NSError * _Nullable error) {
+    NSString *targetIcon = [UIApplication sharedApplication].alternateIconName ? nil : @"LiquidGramGlass";
+    [[UIApplication sharedApplication] setAlternateIconName:targetIcon completionHandler:^(NSError * _Nullable error) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (error) {
-                // Fall back to primary embedded LiquidGram icon
-                [app setAlternateIconName:nil completionHandler:nil];
+                [[UIApplication sharedApplication] setAlternateIconName:nil completionHandler:nil];
             }
             [sender setTitle:@"✓ Иконка LiquidGram Glass установлена" forState:UIControlStateNormal];
         });
