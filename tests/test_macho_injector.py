@@ -111,6 +111,7 @@ def main() -> int:
                     "CFBundleExecutable": "Telegram",
                     "CFBundleIdentifier": "ph.telegra.Telegraph",
                     "CFBundleDisplayName": "Telegram",
+                    "CFBundleIconName": "AppIcon",
                 },
                 fp,
             )
@@ -137,11 +138,18 @@ def main() -> int:
         with zipfile.ZipFile(out_ipa, "r") as zf:
             names = set(zf.namelist())
             assert "Payload/Telegram.app/Frameworks/LiquidGram.dylib" in names
+            assert "Payload/Telegram.app/LGAppIcon60x60@3x.png" in names
+            assert "Payload/Telegram.app/LGAppIcon76x76@2x~ipad.png" in names
+            assert "Payload/Telegram.app/AppIcon1024x1024.png" in names
+            assert "iTunesArtwork" in names
             assert not any("Watch" in n for n in names)
             assert not any("PlugIns" in n for n in names)
             patched_plist = plistlib.loads(zf.read("Payload/Telegram.app/Info.plist"))
             assert patched_plist["CFBundleDisplayName"] == "LiquidGram"
             assert patched_plist["CFBundleIdentifier"] == "ph.telegra.LiquidGram"
+            assert "CFBundleIconName" not in patched_plist
+            assert "LGAppIcon60x60" in patched_plist["CFBundleIcons"]["CFBundlePrimaryIcon"]["CFBundleIconFiles"]
+            assert "LiquidGramGlass" in patched_plist["CFBundleIcons"]["CFBundleAlternateIcons"]
 
     print("[PASS] All Mach-O arm64 LC_LOAD_DYLIB & IPA Patching pipeline tests passed!")
     return 0

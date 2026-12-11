@@ -98,6 +98,9 @@ jobs:
             --out dist/LiquidGram-Sandbox-Preview.ipa \
             --name "LiquidGram Preview"
 
+          echo "--- Verifying embedded LiquidGram AppIcon & dylib inside IPA ---"
+          unzip -l dist/LiquidGram-Sandbox-Preview.ipa | grep -E "LiquidGram.dylib|LGAppIcon|iTunesArtwork"
+
       - name: Resolve Decrypted Telegram.ipa & Build Patched Telegram IPAs
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

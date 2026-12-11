@@ -3,8 +3,9 @@
 Automated iOS IPA Patcher for LiquidGram.
 Unpacks a decrypted Telegram.ipa (or host .ipa), injects LiquidGram.dylib into
 Payload/<App>.app/Frameworks/LiquidGram.dylib, updates the main Mach-O executable
-load commands, applies sideload-friendly Info.plist / Watch cleanup, ad-hoc signs
-on macOS if codesign/ldid is available, and repacks the output .ipa.
+load commands, embeds the custom LiquidGram multi-resolution iOS/iPadOS AppIcon
+(plus iTunesArtwork for sideloaders), applies sideload-friendly cleanup, ad-hoc
+signs on macOS if codesign/ldid is available, and repacks the output .ipa.
 """
 
 import argparse
@@ -19,12 +20,128 @@ from pathlib import Path
 
 from inject_macho import inject_dylib
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_ICON_PATH = REPO_ROOT / "Resources" / "AppIcon.png"
+
+# Standard iOS & iPadOS bundle icon filenames and pixel dimensions
+IOS_ICON_SPECS: list[tuple[str, int]] = [
+    ("LGAppIcon20x20@2x.png", 40),
+    ("LGAppIcon20x20@3x.png", 60),
+    ("LGAppIcon29x29@2x.png", 58),
+    ("LGAppIcon29x29@3x.png", 87),
+    ("LGAppIcon40x40@2x.png", 80),
+    ("LGAppIcon40x40@3x.png", 120),
+    ("LGAppIcon60x60@2x.png", 120),
+    ("LGAppIcon60x60@3x.png", 180),
+    ("LGAppIcon76x76@2x~ipad.png", 152),
+    ("LGAppIcon83.5x83.5@2x~ipad.png", 167),
+    ("AppIcon60x60@2x.png", 120),
+    ("AppIcon60x60@3x.png", 180),
+    ("AppIcon76x76@2x~ipad.png", 152),
+    ("AppIcon1024x1024.png", 1024),
+]
+
 
 def run_if_exists(cmd: list[str]) -> None:
     exe = shutil.which(cmd[0])
     if not exe:
         return
     subprocess.run([exe, *cmd[1:]], check=False)
+
+
+def resize_png(src_png: Path, dst_png: Path, size_px: int) -> None:
+    """Resizes src_png to an opaque RGB PNG of (size_px x size_px) using Pillow or macOS sips."""
+    try:
+        from PIL import Image
+
+        with Image.open(src_png) as im:
+            rgb = im.convert("RGB")
+            resample = getattr(Image, "Resampling", Image).LANCZOS
+            resized = rgb.resize((size_px, size_px), resample)
+            resized.save(dst_png, format="PNG", optimize=True)
+            return
+    except ImportError:
+        pass
+
+    sips_bin = shutil.which("sips")
+    if sips_bin:
+        subprocess.run(
+            [
+                sips_bin,
+                "-z",
+                str(size_px),
+                str(size_px),
+                "-s",
+                "format",
+                "png",
+                str(src_png),
+                "--out",
+                str(dst_png),
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        return
+
+    shutil.copy2(src_png, dst_png)
+
+
+def embed_app_icon(app_dir: Path, plist_data: dict, icon_path: Path, ipa_root_dir: Path) -> None:
+    """Generates all iOS/iPadOS AppIcon PNGs, updates Info.plist, and writes iTunesArtwork."""
+    for filename, px in IOS_ICON_SPECS:
+        resize_png(icon_path, app_dir / filename, px)
+
+    # Write 1024x1024 iTunesArtwork at IPA root so Feather / ESign / AltStore / TrollStore display it
+    resize_png(icon_path, ipa_root_dir / "iTunesArtwork", 1024)
+
+    # Remove top-level Asset Catalog icon name keys so SpringBoard loads our bundle PNGs
+    # while keeping Assets.car completely intact for internal Telegram UI assets.
+    plist_data.pop("CFBundleIconName", None)
+    plist_data.pop("CFBundleIconFile", None)
+    plist_data["CFBundleIconFiles"] = [
+        "LGAppIcon60x60",
+        "LGAppIcon76x76",
+        "LGAppIcon83.5x83.5",
+    ]
+
+    iphone_files = [
+        "LGAppIcon20x20",
+        "LGAppIcon29x29",
+        "LGAppIcon40x40",
+        "LGAppIcon60x60",
+    ]
+    ipad_files = [
+        *iphone_files,
+        "LGAppIcon76x76",
+        "LGAppIcon83.5x83.5",
+    ]
+
+    existing_icons = plist_data.get("CFBundleIcons")
+    alt_icons = {}
+    if isinstance(existing_icons, dict) and isinstance(existing_icons.get("CFBundleAlternateIcons"), dict):
+        alt_icons = dict(existing_icons["CFBundleAlternateIcons"])
+
+    alt_icons["LiquidGramGlass"] = {
+        "CFBundleIconFiles": iphone_files,
+        "UIPrerenderedIcon": True,
+    }
+
+    plist_data["CFBundleIcons"] = {
+        "CFBundlePrimaryIcon": {
+            "CFBundleIconFiles": iphone_files,
+            "UIPrerenderedIcon": True,
+        },
+        "CFBundleAlternateIcons": alt_icons,
+    }
+
+    plist_data["CFBundleIcons~ipad"] = {
+        "CFBundlePrimaryIcon": {
+            "CFBundleIconFiles": ipad_files,
+            "UIPrerenderedIcon": True,
+        },
+        "CFBundleAlternateIcons": alt_icons,
+    }
 
 
 def patch_ipa(
@@ -34,6 +151,7 @@ def patch_ipa(
     custom_name: str | None = None,
     custom_bundle_id: str | None = None,
     keep_extensions: bool = False,
+    icon_file: Path | None = DEFAULT_ICON_PATH,
 ) -> None:
     if not input_ipa.is_file():
         raise FileNotFoundError(f"Input IPA not found: {input_ipa}")
@@ -66,7 +184,6 @@ def patch_ipa(
         if not main_binary.is_file():
             raise RuntimeError(f"Main executable not found: {main_binary}")
 
-        # Ensure binary is decrypted (check LC_ENCRYPTION_INFO_64 cryptid != 1 if present)
         os.chmod(main_binary, 0o755)
 
         # Copy LiquidGram.dylib into Payload/<App>.app/Frameworks/
@@ -85,13 +202,17 @@ def patch_ipa(
         slices = inject_dylib(main_binary, install_path, weak=False)
         print(f"[patch_ipa] Injected {install_path} into {main_binary.name} ({slices} slice(s))")
 
+        # Embed custom LiquidGram AppIcon if present
+        if icon_file and icon_file.is_file():
+            embed_app_icon(app_dir, plist_data, icon_file, tmp_path)
+            print(f"[patch_ipa] Embedded custom iOS/iPadOS AppIcon from {icon_file}")
+
         # Update Info.plist metadata if requested
         if custom_name:
             plist_data["CFBundleDisplayName"] = custom_name
             plist_data["CFBundleName"] = custom_name
         if custom_bundle_id:
             plist_data["CFBundleIdentifier"] = custom_bundle_id
-        # Allow file sharing / document browser inspection of Vault exports if desired
         plist_data["UISupportsDocumentBrowser"] = True
 
         with info_plist_path.open("wb") as fp:
@@ -122,6 +243,9 @@ def patch_ipa(
 
         output_ipa.parent.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(output_ipa, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as out_zf:
+            itunes_artwork = tmp_path / "iTunesArtwork"
+            if itunes_artwork.is_file():
+                out_zf.write(itunes_artwork, Path("iTunesArtwork"))
             for file_path in sorted(payload_dir.rglob("*")):
                 rel_path = file_path.relative_to(tmp_path)
                 out_zf.write(file_path, rel_path)
@@ -130,12 +254,19 @@ def patch_ipa(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Patch an iOS IPA with LiquidGram.dylib")
+    parser = argparse.ArgumentParser(description="Patch an iOS IPA with LiquidGram.dylib and custom AppIcon")
     parser.add_argument("--ipa", required=True, type=Path, help="Input decrypted .ipa path")
     parser.add_argument("--dylib", required=True, type=Path, help="Compiled LiquidGram.dylib path")
     parser.add_argument("--out", required=True, type=Path, help="Output patched .ipa path")
     parser.add_argument("--name", default="LiquidGram", help="Custom CFBundleDisplayName (pass '' to keep original)")
     parser.add_argument("--bundle-id", default=None, help="Optional custom CFBundleIdentifier")
+    parser.add_argument(
+        "--icon",
+        type=Path,
+        default=DEFAULT_ICON_PATH,
+        help="Path to 1024x1024 PNG icon (defaults to Resources/AppIcon.png)",
+    )
+    parser.add_argument("--no-icon", action="store_true", help="Keep original IPA app icon")
     parser.add_argument("--keep-extensions", action="store_true", help="Keep PlugIns/*.appex (for TrollStore/DevCert)")
     args = parser.parse_args()
 
@@ -146,6 +277,7 @@ def main() -> int:
         custom_name=args.name if args.name else None,
         custom_bundle_id=args.bundle_id,
         keep_extensions=args.keep_extensions,
+        icon_file=None if args.no_icon else args.icon,
     )
     return 0
 

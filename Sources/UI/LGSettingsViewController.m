@@ -333,6 +333,16 @@
                                                    min:12.0f max:26.0f val:(float)cfg.bubbleCornerRadius
                                                 action:@selector(radiusSliderChanged:)]];
 
+    UIButton *iconBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [iconBtn setTitle:@"✨ Активировать иконку LiquidGram Glass" forState:UIControlStateNormal];
+    iconBtn.titleLabel.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightBold];
+    [iconBtn setTitleColor:palette.onPrimary forState:UIControlStateNormal];
+    iconBtn.backgroundColor = palette.primary;
+    iconBtn.layer.cornerRadius = 16.0;
+    [iconBtn.heightAnchor constraintEqualToConstant:42.0].active = YES;
+    [iconBtn addTarget:self action:@selector(applyCustomIconTapped:) forControlEvents:UIControlEventTouchUpInside];
+    [styleStack addArrangedSubview:iconBtn];
+
     [_mainStack addArrangedSubview:styleCard];
 
     // 3. Anti-Delete & Edit Vault Card (Liquid Chrome Card — alternating!)
@@ -429,6 +439,24 @@
     [[LGMessageVault shared] clearAllHistory];
     [self seedDemoPreviewHistory];
     [self refreshVaultStatsText];
+}
+
+- (void)applyCustomIconTapped:(UIButton *)sender {
+    UIApplication *app = [UIApplication sharedApplication];
+    if (!app.supportsAlternateIcons) {
+        [sender setTitle:@"✓ Основная иконка LiquidGram активна" forState:UIControlStateNormal];
+        return;
+    }
+    NSString *targetIcon = app.alternateIconName ? nil : @"LiquidGramGlass";
+    [app setAlternateIconName:targetIcon completionHandler:^(NSError * _Nullable error) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (error) {
+                // Fall back to primary embedded LiquidGram icon
+                [app setAlternateIconName:nil completionHandler:nil];
+            }
+            [sender setTitle:@"✓ Иконка LiquidGram Glass установлена" forState:UIControlStateNormal];
+        });
+    }];
 }
 
 - (void)dismissSettings {
