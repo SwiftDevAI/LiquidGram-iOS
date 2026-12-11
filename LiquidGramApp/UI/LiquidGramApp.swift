@@ -45,6 +45,11 @@ struct RootContainerView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     @State private var activeTab: MainDockTab = .chats
+    @State private var chatNavigationPath: [Int64] = []
+
+    private var isDockVisible: Bool {
+        !(activeTab == .chats && !chatNavigationPath.isEmpty)
+    }
 
     var body: some View {
         let palette = MonetPalette(preset: settings.seedPreset, colorScheme: colorScheme)
@@ -55,7 +60,7 @@ struct RootContainerView: View {
                     Group {
                         switch activeTab {
                         case .chats:
-                            ChatListView()
+                            ChatListView(navigationPath: $chatNavigationPath)
                         case .vault:
                             VaultTimelineView()
                         case .studio:
@@ -64,8 +69,12 @@ struct RootContainerView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                    floatingDock(palette: palette)
+                    if isDockVisible {
+                        floatingDock(palette: palette)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
                 }
+                .animation(.spring(response: 0.28, dampingFraction: 0.84), value: isDockVisible)
             } else {
                 AuthFlowView()
             }
@@ -75,7 +84,7 @@ struct RootContainerView: View {
     }
 
     private func floatingDock(palette: MonetPalette) -> some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 4) {
             ForEach(MainDockTab.allCases) { tab in
                 let isSelected = (activeTab == tab)
                 Button {
@@ -83,16 +92,20 @@ struct RootContainerView: View {
                         activeTab = tab
                     }
                 } label: {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 5) {
                         Image(systemName: tab.icon)
-                            .font(.system(size: 16, weight: .bold))
+                            .font(.system(size: 15, weight: .bold))
                         Text(tab.title)
-                            .font(.system(size: 13.5, weight: .bold))
+                            .font(.system(size: 13, weight: .bold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                         if tab == .vault && vault.rescuedCount > 0 {
                             Text("\(vault.rescuedCount)")
                                 .font(.caption2.bold().monospacedDigit())
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                                 .foregroundStyle(isSelected ? palette.primary : palette.onPrimary)
-                                .padding(.horizontal, 6)
+                                .padding(.horizontal, 5.5)
                                 .padding(.vertical, 2)
                                 .background(
                                     Capsule().fill(isSelected ? palette.onPrimary : palette.primary)
@@ -100,8 +113,8 @@ struct RootContainerView: View {
                         }
                     }
                     .foregroundStyle(isSelected ? palette.onPrimary : .primary)
-                    .padding(.horizontal, isSelected ? 16 : 13)
-                    .padding(.vertical, 11)
+                    .padding(.horizontal, isSelected ? 13 : 10)
+                    .padding(.vertical, 10.5)
                     .background(
                         Group {
                             if isSelected {
@@ -115,10 +128,10 @@ struct RootContainerView: View {
                 .buttonStyle(.plain)
             }
         }
-        .padding(6)
+        .padding(5.5)
         .hybridSurface(.liquidChrome, cornerRadius: 30)
         .shadow(color: .black.opacity(0.22), radius: 18, x: 0, y: 8)
-        .padding(.horizontal, 20)
+        .padding(.horizontal, 12)
         .padding(.bottom, 8)
     }
 }

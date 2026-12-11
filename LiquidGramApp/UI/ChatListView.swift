@@ -2,6 +2,8 @@ import SwiftUI
 import UIKit
 
 public struct ChatListView: View {
+    @Binding public var navigationPath: [Int64]
+
     @ObservedObject private var tg = TelegramService.shared
     @ObservedObject private var settings = AppSettings.shared
     @Environment(\.colorScheme) private var colorScheme
@@ -9,7 +11,9 @@ public struct ChatListView: View {
     @State private var searchQuery: String = ""
     @State private var showArchived: Bool = false
 
-    public init() {}
+    public init(navigationPath: Binding<[Int64]>) {
+        self._navigationPath = navigationPath
+    }
 
     public var body: some View {
         let palette = MonetPalette(preset: settings.seedPreset, colorScheme: colorScheme)
@@ -20,7 +24,7 @@ public struct ChatListView: View {
                 || $0.subtitle.localizedCaseInsensitiveContains(searchQuery)
         }
 
-        NavigationStack {
+        NavigationStack(path: $navigationPath) {
             ZStack {
                 AmbientLiquidBackground()
 
