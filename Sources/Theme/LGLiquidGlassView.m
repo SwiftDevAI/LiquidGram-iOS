@@ -93,12 +93,12 @@
     [self refreshAppearance];
 }
 
-- (void)setCustomTonalFill:(UIColor *)customTonalFill {
+- (void)setCustomTonalFill:(nullable UIColor *)customTonalFill {
     _customTonalFill = customTonalFill;
     [self refreshAppearance];
 }
 
-- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
+- (void)traitCollectionDidChange:(nullable UITraitCollection *)previousTraitCollection {
     [super traitCollectionDidChange:previousTraitCollection];
     [self refreshAppearance];
 }

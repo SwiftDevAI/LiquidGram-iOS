@@ -96,19 +96,19 @@
 
 + (nullable UIColor *)extractDominantSeedFromImage:(UIImage *)image {
     if (!image.CGImage) return nil;
-    const size_t sampleSize = 16;
-    uint8_t raw[sampleSize * sampleSize * 4];
+    enum { kSampleSize = 16 };
+    uint8_t raw[kSampleSize * kSampleSize * 4] = {0};
     CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-    CGContextRef ctx = CGBitmapContextCreate(raw, sampleSize, sampleSize, 8, sampleSize * 4, cs,
+    CGContextRef ctx = CGBitmapContextCreate(raw, kSampleSize, kSampleSize, 8, kSampleSize * 4, cs,
                                              kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
     CGColorSpaceRelease(cs);
     if (!ctx) return nil;
 
-    CGContextDrawImage(ctx, CGRectMake(0, 0, sampleSize, sampleSize), image.CGImage);
+    CGContextDrawImage(ctx, CGRectMake(0, 0, kSampleSize, kSampleSize), image.CGImage);
     CGContextRelease(ctx);
 
     double weightedR = 0, weightedG = 0, weightedB = 0, totalWeight = 0;
-    for (size_t i = 0; i < sampleSize * sampleSize; i++) {
+    for (size_t i = 0; i < (size_t)(kSampleSize * kSampleSize); i++) {
         double r = raw[i * 4] / 255.0;
         double g = raw[i * 4 + 1] / 255.0;
         double b = raw[i * 4 + 2] / 255.0;
