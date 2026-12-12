@@ -16,12 +16,13 @@ LiquidGram_FILES = \
 	Sources/UI/LGBubbleStatusBadgeView.m \
 	Sources/UI/LGEditHistorySheet.m \
 	Sources/UI/LGSettingsViewController.m \
+	Sources/Hooks/LGSwiftBridge.swift \
 	Sources/Hooks/LGRuntimeHooks.m
 
 LiquidGram_CFLAGS = -fobjc-arc -Wno-deprecated-declarations -ISources
+LiquidGram_SWIFTFLAGS = -O
 LiquidGram_FRAMEWORKS = UIKit Foundation QuartzCore CoreGraphics
 LiquidGram_LIBRARIES = sqlite3
-# Zero CydiaSubstrate dependency so LiquidGram.dylib works seamlessly in sideloaded IPAs
 LiquidGram_USE_SUBSTRATE = 0
 
 include $(THEOS_MAKE_PATH)/tweak.mk

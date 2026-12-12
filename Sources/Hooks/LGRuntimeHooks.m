@@ -3,6 +3,7 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 
+#import "LGSwiftBridge.h"
 #import "../Core/LGConfig.h"
 #import "../Core/LGMessageVault.h"
 #import "../Core/LGMTProtoInterceptor.h"
@@ -12,9 +13,12 @@
 #import "../UI/LGEditHistorySheet.h"
 #import "../UI/LGSettingsViewController.h"
 
-static const void *kLGGlassOverlayKey = &kLGGlassOverlayKey;
-static const void *kLGBubbleBadgeKey  = &kLGBubbleBadgeKey;
+static const void *kLGGlassOverlayKey     = &kLGGlassOverlayKey;
+static const void *kLGBubbleBadgeKey      = &kLGBubbleBadgeKey;
+static const void *kLGBubbleTextCacheKey  = &kLGBubbleTextCacheKey;
 static const void *kLGGestureInstalledKey = &kLGGestureInstalledKey;
+
+static NSHashTable *gMountedBubbleNodes = nil;
 
 #pragma mark - Safe Swizzle Helpers (Zero CydiaSubstrate Dependency)
 
@@ -57,45 +61,159 @@ static id hook_MTSerializationParse(id self, SEL _cmd, NSData *data) {
 }
 
 static void lg_installMTProtoHooks(void) {
-    Class internalParser = objc_getClass("MTInternalMessageParser");
-    if (internalParser) {
-        orig_MTUnwrapMessage = (NSData *(*)(id, SEL, NSData *))lg_swizzleClassMethod(
-            internalParser,
-            NSSelectorFromString(@"unwrapMessage:"),
-            (IMP)hook_MTUnwrapMessage
-        );
+    if (!orig_MTUnwrapMessage) {
+        Class internalParser = objc_getClass("MTInternalMessageParser");
+        if (internalParser) {
+            orig_MTUnwrapMessage = (NSData *(*)(id, SEL, NSData *))lg_swizzleClassMethod(
+                internalParser,
+                NSSelectorFromString(@"unwrapMessage:"),
+                (IMP)hook_MTUnwrapMessage
+            );
+        }
     }
 
-    // Locate TelegramCore.Serialization (conforms to MTSerialization or ends with ".Serialization")
-    SEL parseSel = NSSelectorFromString(@"parseMessage:");
-    Protocol *mtProto = objc_getProtocol("MTSerialization");
-    unsigned int classCount = 0;
-    Class *classes = objc_copyClassList(&classCount);
-    if (classes) {
-        for (unsigned int i = 0; i < classCount; i++) {
-            Class c = classes[i];
-            if (c == internalParser) continue;
-            BOOL match = (mtProto && class_conformsToProtocol(c, mtProto));
-            if (!match) {
-                const char *cname = class_getName(c);
-                if (cname && strstr(cname, "Serialization") != NULL &&
-                    class_getInstanceMethod(c, parseSel) != NULL &&
-                    class_getInstanceMethod(c, NSSelectorFromString(@"currentLayer")) != NULL) {
-                    match = YES;
+    if (!orig_MTSerializationParse) {
+        SEL parseSel = NSSelectorFromString(@"parseMessage:");
+        Protocol *mtProto = objc_getProtocol("MTSerialization");
+        Class internalParser = objc_getClass("MTInternalMessageParser");
+        unsigned int classCount = 0;
+        Class *classes = objc_copyClassList(&classCount);
+        if (classes) {
+            for (unsigned int i = 0; i < classCount; i++) {
+                Class c = classes[i];
+                if (c == internalParser) continue;
+                BOOL match = (mtProto && class_conformsToProtocol(c, mtProto));
+                if (!match) {
+                    const char *cname = class_getName(c);
+                    if (cname && strstr(cname, "Serialization") != NULL &&
+                        class_getInstanceMethod(c, parseSel) != NULL &&
+                        class_getInstanceMethod(c, NSSelectorFromString(@"currentLayer")) != NULL) {
+                        match = YES;
+                    }
+                }
+                if (match) {
+                    orig_MTSerializationParse = (id (*)(id, SEL, NSData *))lg_swizzleInstanceMethod(
+                        c, parseSel, (IMP)hook_MTSerializationParse
+                    );
+                    break;
                 }
             }
-            if (match) {
-                orig_MTSerializationParse = (id (*)(id, SEL, NSData *))lg_swizzleInstanceMethod(
-                    c, parseSel, (IMP)hook_MTSerializationParse
-                );
-                break;
-            }
+            free(classes);
         }
-        free(classes);
     }
 }
 
-#pragma mark - 2. Telegram AsyncDisplayKit & UIKit Liquid Glass x Material You Hooks
+#pragma mark - 2. Studio Gesture Delegate, Toast Pill & Bubble Tap Router
+
+@interface LGInteractionCoordinator : NSObject <UIGestureRecognizerDelegate>
++ (instancetype)shared;
++ (void)handleBadgeTap:(LGBubbleStatusBadgeView *)badge;
+- (void)handleOpenStudioGesture:(UIGestureRecognizer *)gr;
+- (void)handleToastTap;
+- (void)showLaunchToastOnWindow:(UIWindow *)window;
+@end
+
+@implementation LGInteractionCoordinator
+
++ (instancetype)shared {
+    static LGInteractionCoordinator *inst = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        inst = [[LGInteractionCoordinator alloc] init];
+    });
+    return inst;
+}
+
++ (void)handleBadgeTap:(LGBubbleStatusBadgeView *)badge {
+    NSString *cachedText = objc_getAssociatedObject(badge, kLGBubbleTextCacheKey);
+    [LGEditHistorySheet presentForMessageId:badge.messageId
+                                    peerKey:badge.peerKey
+                  channelId:badge.channelId
+                currentText:cachedText
+                     fromVC:nil];
+}
+
+- (void)handleOpenStudioGesture:(UIGestureRecognizer *)gr {
+    if (gr.state == UIGestureRecognizerStateBegan) {
+        [LGSettingsViewController presentFromTopMostController];
+    }
+}
+
+- (void)handleToastTap {
+    [LGSettingsViewController presentFromTopMostController];
+}
+
+// Restrict 1-finger long-press strictly to the bottom-right Settings TabBar corner!
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
+    if (gestureRecognizer.view && [gestureRecognizer isKindOfClass:[UILongPressGestureRecognizer class]]) {
+        UILongPressGestureRecognizer *lp = (UILongPressGestureRecognizer *)gestureRecognizer;
+        if (lp.numberOfTouchesRequired == 1) {
+            UIView *win = gestureRecognizer.view;
+            CGPoint pt = [touch locationInView:win];
+            BOOL inBottomBar = (pt.y >= win.bounds.size.height - 96.0);
+            BOOL inRightSettingsTab = (pt.x >= win.bounds.size.width * 0.70);
+            return (inBottomBar && inRightSettingsTab);
+        }
+    }
+    return YES;
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)__unused gestureRecognizer
+shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)__unused otherGestureRecognizer {
+    return YES;
+}
+
+- (void)showLaunchToastOnWindow:(UIWindow *)window {
+    if (!window) return;
+    static BOOL shownOnce = NO;
+    if (shownOnce) return;
+    shownOnce = YES;
+
+    LGLiquidGlassView *toast = [[LGLiquidGlassView alloc] initWithRole:LGSurfaceRoleHybridPill cornerRadius:22.0];
+    toast.translatesAutoresizingMaskIntoConstraints = NO;
+    toast.alpha = 0.0;
+    toast.transform = CGAffineTransformMakeTranslation(0, -30);
+
+    UILabel *lbl = [[UILabel alloc] init];
+    lbl.text = @"✨ LiquidGram активен · Зажми «Настройки» внизу";
+    lbl.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightBold];
+    lbl.textColor = [UIColor labelColor];
+    lbl.textAlignment = NSTextAlignmentCenter;
+    lbl.translatesAutoresizingMaskIntoConstraints = NO;
+    [toast.contentView addSubview:lbl];
+
+    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleToastTap)];
+    [toast addGestureRecognizer:tap];
+
+    [window addSubview:toast];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [toast.topAnchor constraintEqualToAnchor:window.safeAreaLayoutGuide.topAnchor constant:8.0],
+        [toast.centerXAnchor constraintEqualToAnchor:window.centerXAnchor],
+        [toast.heightAnchor constraintEqualToConstant:42.0],
+        [toast.widthAnchor constraintLessThanOrEqualToAnchor:window.widthAnchor constant:-24.0],
+
+        [lbl.leadingAnchor constraintEqualToAnchor:toast.contentView.leadingAnchor constant:16.0],
+        [lbl.trailingAnchor constraintEqualToAnchor:toast.contentView.trailingAnchor constant:-16.0],
+        [lbl.centerYAnchor constraintEqualToAnchor:toast.contentView.centerYAnchor]
+    ]];
+
+    [UIView animateWithDuration:0.38 delay:0.15 usingSpringWithDamping:0.78 initialSpringVelocity:0.6 options:0 animations:^{
+        toast.alpha = 1.0;
+        toast.transform = CGAffineTransformIdentity;
+    } completion:^(__unused BOOL finished) {
+        [UIView animateWithDuration:0.32 delay:4.2 options:UIViewAnimationOptionCurveEaseIn animations:^{
+            toast.alpha = 0.0;
+            toast.transform = CGAffineTransformMakeTranslation(0, -24);
+        } completion:^(__unused BOOL done) {
+            [toast removeFromSuperview];
+        }];
+    }];
+}
+
+@end
+
+#pragma mark - 3. Telegram AsyncDisplayKit & UIKit Liquid Glass x Material You Hooks
 
 static UIView *lg_viewFromNode(id node) {
     SEL viewSel = @selector(view);
@@ -104,83 +222,6 @@ static UIView *lg_viewFromNode(id node) {
     }
     return nil;
 }
-
-static NSString *lg_extractVisibleTextFromViewTree(UIView *root, int depth) {
-    if (!root || depth > 5) return nil;
-    NSMutableArray<NSString *> *chunks = [NSMutableArray array];
-
-    if ([root isKindOfClass:[UILabel class]]) {
-        NSString *t = ((UILabel *)root).text;
-        if (t.length > 0) [chunks addObject:t];
-    } else if ([root isKindOfClass:[UITextView class]]) {
-        NSString *t = ((UITextView *)root).text;
-        if (t.length > 0) [chunks addObject:t];
-    } else {
-        SEL attrSel = NSSelectorFromString(@"attributedText");
-        if ([root respondsToSelector:attrSel]) {
-            id val = ((id (*)(id, SEL))objc_msgSend)(root, attrSel);
-            if ([val isKindOfClass:[NSAttributedString class]] && ((NSAttributedString *)val).length > 0) {
-                [chunks addObject:[(NSAttributedString *)val string]];
-            }
-        }
-    }
-
-    for (UIView *sub in root.subviews) {
-        if ([sub isKindOfClass:[LGBubbleStatusBadgeView class]]) continue;
-        NSString *child = lg_extractVisibleTextFromViewTree(sub, depth + 1);
-        if (child.length > 0) [chunks addObject:child];
-    }
-    return chunks.count > 0 ? [chunks componentsJoinedByString:@"\n"] : nil;
-}
-
-static int32_t lg_stableBubbleMessageId(id bubbleNode, UIView *view, NSString **outPeerKey) {
-    if (outPeerKey) *outPeerKey = @"tg_chat";
-
-    // Attempt reading accessibilityIdentifier or deterministic pointer/hash fallback if Swift struct ivar is opaque
-    if (view.accessibilityIdentifier.length > 0) {
-        int val = [view.accessibilityIdentifier intValue];
-        if (val > 0) return (int32_t)val;
-    }
-
-    // Inspect node description for MessageId(peerId: ..., id: NNN) if present
-    NSString *desc = [bubbleNode description];
-    if (desc.length > 0) {
-        NSRange idRange = [desc rangeOfString:@"id: "];
-        if (idRange.location != NSNotFound) {
-            NSString *tail = [desc substringFromIndex:NSMaxRange(idRange)];
-            int parsed = [tail intValue];
-            if (parsed > 0) return (int32_t)parsed;
-        }
-    }
-    return 0;
-}
-
-@interface LGBubbleTapRouter : NSObject
-+ (void)handleBadgeTap:(LGBubbleStatusBadgeView *)badge;
-+ (void)handleOpenStudioGesture:(UIGestureRecognizer *)gr;
-@end
-
-@implementation LGBubbleTapRouter
-
-+ (void)handleBadgeTap:(LGBubbleStatusBadgeView *)badge {
-    NSString *currentText = lg_extractVisibleTextFromViewTree(badge.superview, 0);
-    [LGEditHistorySheet presentForMessageId:badge.messageId
-                                    peerKey:badge.peerKey
-                                  channelId:badge.channelId
-                                currentText:currentText
-                                     fromVC:nil];
-}
-
-+ (void)handleOpenStudioGesture:(UIGestureRecognizer *)gr {
-    if (gr.state == UIGestureRecognizerStateBegan || gr.state == UIGestureRecognizerStateEnded) {
-        if ([gr isKindOfClass:[UILongPressGestureRecognizer class]] && gr.state != UIGestureRecognizerStateBegan) {
-            return;
-        }
-        [LGSettingsViewController presentFromTopMostController];
-    }
-}
-
-@end
 
 static void lg_styleNavigationBarView(UIView *navView) {
     if (!navView || ![LGConfig shared].customUIEnabled) return;
@@ -206,10 +247,11 @@ static void lg_styleChatBubbleBackgroundNode(id bgNode, UIView *bgView) {
     LGConfig *cfg = [LGConfig shared];
     LGMaterialYouPalette *palette = [LGMaterialYouPalette currentPaletteForTraitCollection:bgView.traitCollection];
 
-    // Detect outgoing vs incoming via imageView tint or frame alignment in parent bubble
-    BOOL isOutgoing = (bgView.superview && CGRectGetMidX(bgView.frame) > CGRectGetMidX(bgView.superview.bounds));
+    NSInteger dir = [LGSwiftBridge detectBubbleDirectionFromBackgroundNode:bgNode];
+    BOOL isOutgoing = (dir == 1) ||
+                      (dir == -1 && bgView.superview && CGRectGetMidX(bgView.frame) > CGRectGetMidX(bgView.superview.bounds));
 
-    // Alternating hybrid design: Outgoing bubbles = Material You Expressive Tonal; Incoming = Liquid Glass Frosted Chrome
+    // Alternating hybrid design: Outgoing = Material You Tonal; Incoming = Liquid Glass Chrome
     LGSurfaceRole role = isOutgoing ? LGSurfaceRoleMaterialTonal : LGSurfaceRoleLiquidChrome;
     LGLiquidGlassView *glass = objc_getAssociatedObject(bgView, kLGGlassOverlayKey);
     if (!glass) {
@@ -223,27 +265,38 @@ static void lg_styleChatBubbleBackgroundNode(id bgNode, UIView *bgView) {
     glass.cornerRadius = cfg.bubbleCornerRadius;
     glass.customTonalFill = isOutgoing ? palette.outgoingBubbleFill : palette.incomingBubbleFill;
     glass.frame = CGRectInset(bgView.bounds, 1.0, 1.0);
-    (void)bgNode;
 }
 
 static void lg_decorateBubbleItemNode(id bubbleNode, UIView *bubbleView) {
-    if (!bubbleView) return;
+    if (!bubbleNode || !bubbleView) return;
 
-    NSString *peerKey = @"tg_chat";
-    int32_t msgId = lg_stableBubbleMessageId(bubbleNode, bubbleView, &peerKey);
-    if (msgId <= 0) return;
+    @synchronized (gMountedBubbleNodes) {
+        [gMountedBubbleNodes addObject:bubbleNode];
+    }
 
-    NSString *visibleText = lg_extractVisibleTextFromViewTree(bubbleView, 0);
-    if (visibleText.length > 0 && [LGConfig shared].editHistoryEnabled) {
+    LGBubbleExtractedInfo *info = [LGSwiftBridge extractMessageInfoFromNode:bubbleNode];
+    if (!info || info.messageId <= 0) {
+        LGBubbleStatusBadgeView *oldBadge = objc_getAssociatedObject(bubbleView, kLGBubbleBadgeKey);
+        oldBadge.hidden = YES;
+        return;
+    }
+
+    int32_t msgId = info.messageId;
+    NSString *peerKey = info.peerKey.length > 0 ? info.peerKey : @"tg_chat";
+
+    if (info.text.length > 0 && [LGConfig shared].editHistoryEnabled) {
         [[LGMessageVault shared] recordSnapshotForMessage:msgId
                                                   peerKey:peerKey
-                                                     text:visibleText
+                                                     text:info.text
                                              mediaSummary:nil
-                                                timestamp:[[NSDate date] timeIntervalSince1970]];
+                                                timestamp:info.timestamp > 0 ? (NSTimeInterval)info.timestamp : [[NSDate date] timeIntervalSince1970]];
     }
 
     BOOL isDel = [[LGMessageVault shared] isMessageDeletedAnyScope:msgId];
     NSUInteger edits = [[LGMessageVault shared] editCountForMessage:msgId peerKey:peerKey];
+    if (edits == 0 && info.isEditedInTelegram) {
+        edits = 1;
+    }
 
     LGBubbleStatusBadgeView *badge = objc_getAssociatedObject(bubbleView, kLGBubbleBadgeKey);
     if (!isDel && edits == 0) {
@@ -253,7 +306,7 @@ static void lg_decorateBubbleItemNode(id bubbleNode, UIView *bubbleView) {
 
     if (!badge) {
         badge = [[LGBubbleStatusBadgeView alloc] initWithFrame:CGRectZero];
-        [badge addTarget:[LGBubbleTapRouter class]
+        [badge addTarget:[LGInteractionCoordinator class]
                   action:@selector(handleBadgeTap:)
         forControlEvents:UIControlEventTouchUpInside];
         objc_setAssociatedObject(bubbleView, kLGBubbleBadgeKey, badge, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -262,12 +315,27 @@ static void lg_decorateBubbleItemNode(id bubbleNode, UIView *bubbleView) {
 
     badge.messageId = msgId;
     badge.peerKey = peerKey;
+    objc_setAssociatedObject(badge, kLGBubbleTextCacheKey, info.text, OBJC_ASSOCIATION_COPY_NONATOMIC);
     [badge configureWithDeleted:isDel editCount:edits];
     CGSize sz = [badge intrinsicBadgeSize];
-    badge.frame = CGRectMake(fmax(12.0, bubbleView.bounds.size.width - sz.width - 16.0),
-                             fmax(4.0, bubbleView.bounds.size.height - sz.height - 4.0),
+    badge.frame = CGRectMake(fmax(12.0, bubbleView.bounds.size.width - sz.width - 14.0),
+                             2.0,
                              sz.width,
                              sz.height);
+    [bubbleView bringSubviewToFront:badge];
+}
+
+static void lg_refreshAllMountedBubbles(void) {
+    NSArray *snapshot = nil;
+    @synchronized (gMountedBubbleNodes) {
+        snapshot = [gMountedBubbleNodes allObjects];
+    }
+    for (id node in snapshot) {
+        UIView *v = lg_viewFromNode(node);
+        if (v && v.window) {
+            lg_decorateBubbleItemNode(node, v);
+        }
+    }
 }
 
 static void lg_tryExtractWallpaperSeed(UIView *wallpaperView) {
@@ -300,32 +368,40 @@ static void hook_ASDisplayNodeLayout(id self, SEL _cmd) {
         lg_styleChatBubbleBackgroundNode(self, lg_viewFromNode(self));
     } else if (strstr(clsName, "ChatMessageBubbleItemNode") != NULL) {
         lg_decorateBubbleItemNode(self, lg_viewFromNode(self));
-    } else if (strstr(clsName, "NavigationBar") != NULL && strstr(clsName, "Button") == NULL) {
+    } else if (strstr(clsName, "NavigationBar") != NULL &&
+               strstr(clsName, "Button") == NULL &&
+               strstr(clsName, "Title") == NULL) {
         lg_styleNavigationBarView(lg_viewFromNode(self));
     } else if (strstr(clsName, "WallpaperBackgroundNode") != NULL) {
         lg_tryExtractWallpaperSeed(lg_viewFromNode(self));
-    } else if (strstr(clsName, "TabBar") != NULL && strstr(clsName, "Node") != NULL) {
-        UIView *tabView = lg_viewFromNode(self);
-        if (tabView && !objc_getAssociatedObject(tabView, kLGGestureInstalledKey)) {
-            objc_setAssociatedObject(tabView, kLGGestureInstalledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc]
-                                                initWithTarget:[LGBubbleTapRouter class]
-                                                        action:@selector(handleOpenStudioGesture:)];
-            lp.minimumPressDuration = 0.55;
-            [tabView addGestureRecognizer:lp];
-
-            if ([LGConfig shared].customUIEnabled) {
-                LGLiquidGlassView *dockGlass = [[LGLiquidGlassView alloc] initWithRole:LGSurfaceRoleLiquidChrome cornerRadius:26.0];
-                dockGlass.userInteractionEnabled = NO;
-                dockGlass.frame = CGRectInset(tabView.bounds, 10.0, 4.0);
-                dockGlass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-                [tabView insertSubview:dockGlass atIndex:0];
-            }
-        }
     }
 }
 
-#pragma mark - 3. Universal UIWindow 3-Finger Studio Gesture & UITabBar Fallback
+#pragma mark - 4. Universal Window Gestures (Settings Tab Long-Press + 2-Finger Long-Press)
+
+static void lg_attachGesturesToWindow(UIWindow *window) {
+    if (!window || objc_getAssociatedObject(window, kLGGestureInstalledKey)) return;
+    objc_setAssociatedObject(window, kLGGestureInstalledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    // Gesture 1: Hold bottom-right Settings tab icon for 0.50s
+    UILongPressGestureRecognizer *settingsHold = [[UILongPressGestureRecognizer alloc]
+                                                  initWithTarget:[LGInteractionCoordinator shared]
+                                                          action:@selector(handleOpenStudioGesture:)];
+    settingsHold.minimumPressDuration = 0.50;
+    settingsHold.numberOfTouchesRequired = 1;
+    settingsHold.cancelsTouchesInView = NO;
+    settingsHold.delegate = [LGInteractionCoordinator shared];
+    [window addGestureRecognizer:settingsHold];
+
+    // Gesture 2: 2-finger long-press (0.50s) anywhere — zero conflict with iOS 3-finger system Undo bar!
+    UILongPressGestureRecognizer *twoFingerHold = [[UILongPressGestureRecognizer alloc]
+                                                   initWithTarget:[LGInteractionCoordinator shared]
+                                                           action:@selector(handleOpenStudioGesture:)];
+    twoFingerHold.minimumPressDuration = 0.50;
+    twoFingerHold.numberOfTouchesRequired = 2;
+    twoFingerHold.cancelsTouchesInView = NO;
+    [window addGestureRecognizer:twoFingerHold];
+}
 
 static void (*orig_UIWindowMakeKeyAndVisible)(UIWindow *, SEL) = NULL;
 
@@ -333,16 +409,10 @@ static void hook_UIWindowMakeKeyAndVisible(UIWindow *self, SEL _cmd) {
     if (orig_UIWindowMakeKeyAndVisible) {
         orig_UIWindowMakeKeyAndVisible(self, _cmd);
     }
-    if (!objc_getAssociatedObject(self, kLGGestureInstalledKey)) {
-        objc_setAssociatedObject(self, kLGGestureInstalledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        UITapGestureRecognizer *threeFingerTap = [[UITapGestureRecognizer alloc]
-                                                  initWithTarget:[LGBubbleTapRouter class]
-                                                          action:@selector(handleOpenStudioGesture:)];
-        threeFingerTap.numberOfTouchesRequired = 3;
-        threeFingerTap.numberOfTapsRequired = 2;
-        threeFingerTap.cancelsTouchesInView = NO;
-        [self addGestureRecognizer:threeFingerTap];
-    }
+    lg_attachGesturesToWindow(self);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [[LGInteractionCoordinator shared] showLaunchToastOnWindow:self];
+    });
 }
 
 #pragma mark - Tweak Constructor
@@ -350,12 +420,10 @@ static void hook_UIWindowMakeKeyAndVisible(UIWindow *self, SEL _cmd) {
 __attribute__((constructor))
 static void LiquidGramInitialize(void) {
     @autoreleasepool {
-        // Initialize configuration & SQLite WAL Vault early
+        gMountedBubbleNodes = [NSHashTable weakObjectsHashTable];
         (void)[LGConfig shared];
         (void)[LGMessageVault shared];
 
-        // Install MTProto Anti-Delete & Anti-Edit hooks immediately if loaded,
-        // and re-scan after UIApplicationDidFinishLaunching in case frameworks dlopen lazily.
         lg_installMTProtoHooks();
 
         Class asNodeCls = objc_getClass("ASDisplayNode");
@@ -369,13 +437,18 @@ static void LiquidGramInitialize(void) {
             [UIWindow class], @selector(makeKeyAndVisible), (IMP)hook_UIWindowMakeKeyAndVisible
         );
 
+        [[NSNotificationCenter defaultCenter] addObserverForName:LGMessageVaultDidUpdateNotification
+                                                          object:nil
+                                                           queue:[NSOperationQueue mainQueue]
+                                                      usingBlock:^(__unused NSNotification *note) {
+            lg_refreshAllMountedBubbles();
+        }];
+
         [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidFinishLaunchingNotification
                                                           object:nil
                                                            queue:[NSOperationQueue mainQueue]
                                                       usingBlock:^(__unused NSNotification *note) {
-            if (!orig_MTUnwrapMessage || !orig_MTSerializationParse) {
-                lg_installMTProtoHooks();
-            }
+            lg_installMTProtoHooks();
             if (!orig_ASDisplayNodeLayout) {
                 Class lazyNode = objc_getClass("ASDisplayNode");
                 if (lazyNode) {
@@ -384,6 +457,18 @@ static void LiquidGramInitialize(void) {
                     );
                 }
             }
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+                    if ([scene isKindOfClass:[UIWindowScene class]]) {
+                        for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+                            lg_attachGesturesToWindow(w);
+                            if (w.isKeyWindow) {
+                                [[LGInteractionCoordinator shared] showLaunchToastOnWindow:w];
+                            }
+                        }
+                    }
+                }
+            });
         }];
     }
 }

@@ -1,4 +1,5 @@
 .theos/
+.build_dylib_obj/
 packages/
 dist/
 DerivedData/

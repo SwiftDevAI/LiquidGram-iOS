@@ -170,7 +170,6 @@
     CGRect b = self.bounds;
     _blurView.frame = b;
     _tonalOverlayView.frame = b;
-    _contentView.frame = b;
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];

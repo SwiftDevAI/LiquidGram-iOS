@@ -33,6 +33,10 @@
         top = top.presentedViewController;
     }
     if (!top || [top isKindOfClass:[LGSettingsViewController class]]) return;
+    if ([top isKindOfClass:[UINavigationController class]] &&
+        [((UINavigationController *)top).viewControllers.firstObject isKindOfClass:[LGSettingsViewController class]]) {
+        return;
+    }
 
     UIImpactFeedbackGenerator *gen = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleHeavy];
     [gen impactOccurred];
@@ -54,7 +58,7 @@
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
                                                                                            target:self
                                                                                            action:@selector(dismissSettings)];
-    self.view.backgroundColor = [UIColor clearColor];
+    self.view.backgroundColor = [UIColor systemBackgroundColor];
 
     _rootBackdrop = [[LGLiquidGlassView alloc] initWithRole:LGSurfaceRoleLiquidChrome cornerRadius:0.0];
     _rootBackdrop.translatesAutoresizingMaskIntoConstraints = NO;
@@ -83,9 +87,10 @@
         [_scrollView.bottomAnchor constraintEqualToAnchor:_rootBackdrop.contentView.bottomAnchor],
 
         [_mainStack.topAnchor constraintEqualToAnchor:_scrollView.contentLayoutGuide.topAnchor constant:12.0],
-        [_mainStack.leadingAnchor constraintEqualToAnchor:_scrollView.frameLayoutGuide.leadingAnchor constant:16.0],
-        [_mainStack.trailingAnchor constraintEqualToAnchor:_scrollView.frameLayoutGuide.trailingAnchor constant:-16.0],
-        [_mainStack.bottomAnchor constraintEqualToAnchor:_scrollView.contentLayoutGuide.bottomAnchor constant:-32.0]
+        [_mainStack.leadingAnchor constraintEqualToAnchor:_scrollView.contentLayoutGuide.leadingAnchor constant:16.0],
+        [_mainStack.trailingAnchor constraintEqualToAnchor:_scrollView.contentLayoutGuide.trailingAnchor constant:-16.0],
+        [_mainStack.bottomAnchor constraintEqualToAnchor:_scrollView.contentLayoutGuide.bottomAnchor constant:-32.0],
+        [_mainStack.widthAnchor constraintEqualToAnchor:_scrollView.frameLayoutGuide.widthAnchor constant:-32.0]
     ]];
 
     [self seedDemoPreviewHistory];
