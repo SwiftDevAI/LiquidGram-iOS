@@ -48,9 +48,6 @@ jobs:
           /tmp/test_tl
           python3 tests/test_macho_injector.py
 
-      - name: Install dpkg for .deb Packaging
-        run: brew install dpkg
-
       - name: Compile LiquidGram.dylib (Swift + ObjC + C, Zero-Substrate) & DEBs
         run: |
           chmod +x scripts/build_dylib.sh

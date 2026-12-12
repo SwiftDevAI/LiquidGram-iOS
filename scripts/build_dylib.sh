@@ -86,22 +86,18 @@ otool -L "$DIST_DIR/LiquidGram.dylib"
 cp Resources/AppIcon.png "$DIST_DIR/LiquidGram-AppIcon-1024.png"
 
 echo "==> [4/4] Packaging Rootless & Rootful .deb packages..."
-if command -v dpkg-deb >/dev/null 2>&1; then
-  # Rootless (iphoneos-arm64 -> /var/jb)
-  RL_STAGE="$OBJ_DIR/deb_rootless"
-  mkdir -p "$RL_STAGE/DEBIAN" "$RL_STAGE/var/jb/Library/MobileSubstrate/DynamicLibraries"
-  sed 's/Architecture: iphoneos-arm/Architecture: iphoneos-arm64/' control > "$RL_STAGE/DEBIAN/control"
-  cp "$DIST_DIR/LiquidGram.dylib" "$RL_STAGE/var/jb/Library/MobileSubstrate/DynamicLibraries/LiquidGram.dylib"
-  cp LiquidGram.plist "$RL_STAGE/var/jb/Library/MobileSubstrate/DynamicLibraries/LiquidGram.plist"
-  dpkg-deb -Zxz --root-owner-group -b "$RL_STAGE" "$DIST_DIR/LiquidGram-Rootless-arm64.deb"
+RL_STAGE="$OBJ_DIR/deb_rootless"
+mkdir -p "$RL_STAGE/DEBIAN" "$RL_STAGE/var/jb/Library/MobileSubstrate/DynamicLibraries"
+sed 's/Architecture: iphoneos-arm/Architecture: iphoneos-arm64/' control > "$RL_STAGE/DEBIAN/control"
+cp "$DIST_DIR/LiquidGram.dylib" "$RL_STAGE/var/jb/Library/MobileSubstrate/DynamicLibraries/LiquidGram.dylib"
+cp LiquidGram.plist "$RL_STAGE/var/jb/Library/MobileSubstrate/DynamicLibraries/LiquidGram.plist"
+python3 scripts/make_deb.py "$RL_STAGE" "$DIST_DIR/LiquidGram-Rootless-arm64.deb"
 
-  # Rootful (iphoneos-arm -> /Library)
-  RF_STAGE="$OBJ_DIR/deb_rootful"
-  mkdir -p "$RF_STAGE/DEBIAN" "$RF_STAGE/Library/MobileSubstrate/DynamicLibraries"
-  cp control "$RF_STAGE/DEBIAN/control"
-  cp "$DIST_DIR/LiquidGram.dylib" "$RF_STAGE/Library/MobileSubstrate/DynamicLibraries/LiquidGram.dylib"
-  cp LiquidGram.plist "$RF_STAGE/Library/MobileSubstrate/DynamicLibraries/LiquidGram.plist"
-  dpkg-deb -Zxz --root-owner-group -b "$RF_STAGE" "$DIST_DIR/LiquidGram-Rootful-arm.deb"
-fi
+RF_STAGE="$OBJ_DIR/deb_rootful"
+mkdir -p "$RF_STAGE/DEBIAN" "$RF_STAGE/Library/MobileSubstrate/DynamicLibraries"
+cp control "$RF_STAGE/DEBIAN/control"
+cp "$DIST_DIR/LiquidGram.dylib" "$RF_STAGE/Library/MobileSubstrate/DynamicLibraries/LiquidGram.dylib"
+cp LiquidGram.plist "$RF_STAGE/Library/MobileSubstrate/DynamicLibraries/LiquidGram.plist"
+python3 scripts/make_deb.py "$RF_STAGE" "$DIST_DIR/LiquidGram-Rootful-arm.deb"
 
 ls -lh "$DIST_DIR"
