@@ -33,6 +33,7 @@ xcrun --sdk iphoneos clang \
   -o "$OBJ_DIR/LGTLCore.o"
 
 OBJC_SOURCES=(
+  Sources/Core/LGSideloadFix.m
   Sources/Core/LGConfig.m
   Sources/Core/LGMessageVault.m
   Sources/Core/LGMTProtoInterceptor.m
@@ -70,6 +71,7 @@ xcrun --sdk iphoneos clang \
   -Wl,-rpath,@executable_path/Frameworks \
   -framework UIKit \
   -framework Foundation \
+  -framework Security \
   -framework QuartzCore \
   -framework CoreGraphics \
   -lsqlite3 \

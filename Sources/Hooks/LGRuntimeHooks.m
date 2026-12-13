@@ -4,6 +4,7 @@
 #import <objc/message.h>
 
 #import "LGSwiftBridge.h"
+#import "../Core/LGSideloadFix.h"
 #import "../Core/LGConfig.h"
 #import "../Core/LGMessageVault.h"
 #import "../Core/LGMTProtoInterceptor.h"
@@ -61,7 +62,7 @@ static id hook_MTSerializationParse(id self, SEL _cmd, NSData *data) {
     return boxed;
 }
 
-static void lg_installMTProtoHooks(void) {
+static void lg_installMTProtoHooks(BOOL allowClassScan) {
     if (!orig_MTUnwrapMessage) {
         Class internalParser = objc_getClass("MTInternalMessageParser");
         if (internalParser) {
@@ -75,31 +76,46 @@ static void lg_installMTProtoHooks(void) {
 
     if (!orig_MTSerializationParse) {
         SEL parseSel = NSSelectorFromString(@"parseMessage:");
-        Protocol *mtProto = objc_getProtocol("MTSerialization");
-        Class internalParser = objc_getClass("MTInternalMessageParser");
-        unsigned int classCount = 0;
-        Class *classes = objc_copyClassList(&classCount);
-        if (classes) {
-            for (unsigned int i = 0; i < classCount; i++) {
-                Class c = classes[i];
-                if (c == internalParser) continue;
-                BOOL match = (mtProto && class_conformsToProtocol(c, mtProto));
-                if (!match) {
+        SEL layerSel = NSSelectorFromString(@"currentLayer");
+        const char *directCandidates[] = {
+            "_TtC12TelegramCore13Serialization",
+            "TelegramCore.Serialization",
+            "MTSerialization",
+            "Serialization"
+        };
+        for (size_t i = 0; i < sizeof(directCandidates) / sizeof(directCandidates[0]); i++) {
+            Class c = objc_getClass(directCandidates[i]);
+            if (c && class_getInstanceMethod(c, parseSel) != NULL && class_getInstanceMethod(c, layerSel) != NULL) {
+                orig_MTSerializationParse = (id (*)(id, SEL, NSData *))lg_swizzleInstanceMethod(
+                    c, parseSel, (IMP)hook_MTSerializationParse
+                );
+                break;
+            }
+        }
+
+        if (!orig_MTSerializationParse && allowClassScan) {
+            Class internalParser = objc_getClass("MTInternalMessageParser");
+            unsigned int classCount = 0;
+            Class *classes = objc_copyClassList(&classCount);
+            if (classes) {
+                for (unsigned int i = 0; i < classCount; i++) {
+                    Class c = classes[i];
+                    if (c == internalParser) continue;
+                    // CRITICAL: Check raw C name pointer FIRST so we never realize ~70,000 dyld shared-cache classes!
                     const char *cname = class_getName(c);
-                    if (cname && strstr(cname, "Serialization") != NULL &&
-                        class_getInstanceMethod(c, parseSel) != NULL &&
-                        class_getInstanceMethod(c, NSSelectorFromString(@"currentLayer")) != NULL) {
-                        match = YES;
+                    if (!cname || strstr(cname, "Serialization") == NULL) {
+                        continue;
+                    }
+                    if (class_getInstanceMethod(c, parseSel) != NULL &&
+                        class_getInstanceMethod(c, layerSel) != NULL) {
+                        orig_MTSerializationParse = (id (*)(id, SEL, NSData *))lg_swizzleInstanceMethod(
+                            c, parseSel, (IMP)hook_MTSerializationParse
+                        );
+                        break;
                     }
                 }
-                if (match) {
-                    orig_MTSerializationParse = (id (*)(id, SEL, NSData *))lg_swizzleInstanceMethod(
-                        c, parseSel, (IMP)hook_MTSerializationParse
-                    );
-                    break;
-                }
+                free(classes);
             }
-            free(classes);
         }
     }
 }
@@ -217,7 +233,24 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)__unus
 #pragma mark - 3. Telegram AsyncDisplayKit & UIKit Liquid Glass x Material You Hooks
 
 static UIView *lg_viewFromNode(id node) {
-    SEL viewSel = @selector(view);
+    if (!node || ![NSThread isMainThread]) return nil;
+    static SEL isLayerBackedSel = NULL;
+    static SEL isNodeLoadedSel = NULL;
+    static SEL viewSel = NULL;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        isLayerBackedSel = NSSelectorFromString(@"isLayerBacked");
+        isNodeLoadedSel = NSSelectorFromString(@"isNodeLoaded");
+        viewSel = @selector(view);
+    });
+    if ([node respondsToSelector:isLayerBackedSel] &&
+        ((BOOL (*)(id, SEL))objc_msgSend)(node, isLayerBackedSel)) {
+        return nil;
+    }
+    if ([node respondsToSelector:isNodeLoadedSel] &&
+        !((BOOL (*)(id, SEL))objc_msgSend)(node, isNodeLoadedSel)) {
+        return nil;
+    }
     if ([node respondsToSelector:viewSel]) {
         return ((UIView *(*)(id, SEL))objc_msgSend)(node, viewSel);
     }
@@ -386,10 +419,18 @@ static void lg_tryExtractWallpaperSeed(UIView *wallpaperView) {
 
 static void (*orig_ASDisplayNodeLayout)(id, SEL) = NULL;
 
+static Class lg_resolveASDisplayNodeClass(void) {
+    Class c = objc_getClass("ASDisplayNode");
+    if (!c) c = objc_getClass("_TtC7Display13ASDisplayNode");
+    if (!c) c = objc_getClass("Display.ASDisplayNode");
+    return c;
+}
+
 static void hook_ASDisplayNodeLayout(id self, SEL _cmd) {
     if (orig_ASDisplayNodeLayout) {
         orig_ASDisplayNodeLayout(self, _cmd);
     }
+    if (![NSThread isMainThread]) return;
 
     const char *clsName = object_getClassName(self);
     if (!clsName) return;
@@ -410,7 +451,7 @@ static void hook_ASDisplayNodeLayout(id self, SEL _cmd) {
 #pragma mark - 4. Universal Window Gestures (Settings Tab Long-Press + 2-Finger Long-Press)
 
 static void lg_attachGesturesToWindow(UIWindow *window) {
-    if (!window || objc_getAssociatedObject(window, kLGGestureInstalledKey)) return;
+    if (!window || window.bounds.size.height < 300.0 || objc_getAssociatedObject(window, kLGGestureInstalledKey)) return;
     objc_setAssociatedObject(window, kLGGestureInstalledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     // Gesture 1: Hold bottom-right Settings tab icon for 0.50s
@@ -450,14 +491,17 @@ static void hook_UIWindowMakeKeyAndVisible(UIWindow *self, SEL _cmd) {
 __attribute__((constructor))
 static void LiquidGramInitialize(void) {
     @autoreleasepool {
+        // MUST RUN FIRST before UIApplicationMain: fixes sideloaded App Group "Error 2" black screen & Keychain -34018!
+        [LGSideloadFix install];
+
         gMountedBubbleNodes = [NSHashTable weakObjectsHashTable];
         gMountedBgNodes = [NSHashTable weakObjectsHashTable];
         (void)[LGConfig shared];
-        (void)[LGMessageVault shared];
 
-        lg_installMTProtoHooks();
+        // Fast direct-lookup only during dyld constructor (zero objc_copyClassList scan before main!)
+        lg_installMTProtoHooks(NO);
 
-        Class asNodeCls = objc_getClass("ASDisplayNode");
+        Class asNodeCls = lg_resolveASDisplayNodeClass();
         if (asNodeCls) {
             orig_ASDisplayNodeLayout = (void (*)(id, SEL))lg_swizzleInstanceMethod(
                 asNodeCls, NSSelectorFromString(@"layout"), (IMP)hook_ASDisplayNodeLayout
@@ -467,6 +511,21 @@ static void LiquidGramInitialize(void) {
         orig_UIWindowMakeKeyAndVisible = (void (*)(UIWindow *, SEL))lg_swizzleInstanceMethod(
             [UIWindow class], @selector(makeKeyAndVisible), (IMP)hook_UIWindowMakeKeyAndVisible
         );
+
+        [[NSNotificationCenter defaultCenter] addObserverForName:UIWindowDidBecomeKeyNotification
+                                                          object:nil
+                                                           queue:[NSOperationQueue mainQueue]
+                                                      usingBlock:^(NSNotification *note) {
+            if ([note.object isKindOfClass:[UIWindow class]]) {
+                UIWindow *w = (UIWindow *)note.object;
+                lg_attachGesturesToWindow(w);
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    if (w.bounds.size.height >= 300.0) {
+                        [[LGInteractionCoordinator shared] showLaunchToastOnWindow:w];
+                    }
+                });
+            }
+        }];
 
         [[NSNotificationCenter defaultCenter] addObserverForName:LGMessageVaultDidUpdateNotification
                                                           object:nil
@@ -495,9 +554,9 @@ static void LiquidGramInitialize(void) {
                                                           object:nil
                                                            queue:[NSOperationQueue mainQueue]
                                                       usingBlock:^(__unused NSNotification *note) {
-            lg_installMTProtoHooks();
+            lg_installMTProtoHooks(YES);
             if (!orig_ASDisplayNodeLayout) {
-                Class lazyNode = objc_getClass("ASDisplayNode");
+                Class lazyNode = lg_resolveASDisplayNodeClass();
                 if (lazyNode) {
                     orig_ASDisplayNodeLayout = (void (*)(id, SEL))lg_swizzleInstanceMethod(
                         lazyNode, NSSelectorFromString(@"layout"), (IMP)hook_ASDisplayNodeLayout
@@ -513,6 +572,12 @@ static void LiquidGramInitialize(void) {
                                 [[LGInteractionCoordinator shared] showLaunchToastOnWindow:w];
                             }
                         }
+                    }
+                }
+                for (UIWindow *w in [UIApplication sharedApplication].windows) {
+                    lg_attachGesturesToWindow(w);
+                    if (w.isKeyWindow || !w.isHidden) {
+                        [[LGInteractionCoordinator shared] showLaunchToastOnWindow:w];
                     }
                 }
             });

@@ -8,6 +8,7 @@ TWEAK_NAME = LiquidGram
 
 LiquidGram_FILES = \
 	Sources/Core/LGTLCore.c \
+	Sources/Core/LGSideloadFix.m \
 	Sources/Core/LGConfig.m \
 	Sources/Core/LGMessageVault.m \
 	Sources/Core/LGMTProtoInterceptor.m \
@@ -21,7 +22,7 @@ LiquidGram_FILES = \
 
 LiquidGram_CFLAGS = -fobjc-arc -Wno-deprecated-declarations -ISources
 LiquidGram_SWIFTFLAGS = -O
-LiquidGram_FRAMEWORKS = UIKit Foundation QuartzCore CoreGraphics
+LiquidGram_FRAMEWORKS = UIKit Foundation Security QuartzCore CoreGraphics
 LiquidGram_LIBRARIES = sqlite3
 LiquidGram_USE_SUBSTRATE = 0
 
