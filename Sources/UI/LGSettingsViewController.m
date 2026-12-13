@@ -43,6 +43,7 @@
 
     LGSettingsViewController *vc = [[LGSettingsViewController alloc] init];
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
+    nav.view.backgroundColor = [UIColor clearColor];
     nav.modalPresentationStyle = UIModalPresentationPageSheet;
     if (@available(iOS 15.0, *)) {
         nav.sheetPresentationController.detents = @[[UISheetPresentationControllerDetent largeDetent]];
@@ -58,7 +59,7 @@
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
                                                                                            target:self
                                                                                            action:@selector(dismissSettings)];
-    self.view.backgroundColor = [UIColor systemBackgroundColor];
+    self.view.backgroundColor = [UIColor clearColor];
 
     _rootBackdrop = [[LGLiquidGlassView alloc] initWithRole:LGSurfaceRoleLiquidChrome cornerRadius:0.0];
     _rootBackdrop.translatesAutoresizingMaskIntoConstraints = NO;
@@ -203,14 +204,46 @@
     LGConfig *cfg = [LGConfig shared];
     LGMaterialYouPalette *palette = [LGMaterialYouPalette currentPaletteForTraitCollection:self.traitCollection];
 
-    // 1. Live Interactive Liquid Glass x Material You Chat Preview Card
+    // 1. Live Interactive iOS 26 UIGlassEffect x Material You Refraction Stage
     UIStackView *previewStack = nil;
+    NSString *engineBadge = [LGConfig supportsNativeiOS26LiquidGlass]
+        ? @"Живое превью · ✓ iOS 26 Hardware UIGlassEffect"
+        : @"Живое превью · Liquid Glass × Material You";
     LGLiquidGlassView *previewCard = [self makeCardWithRole:LGSurfaceRoleLiquidChrome
-                                                      title:@"Живое превью · Liquid Glass × Material You"
+                                                      title:engineBadge
                                                   bodyStack:&previewStack];
 
-    _previewIncomingBubble = [[LGLiquidGlassView alloc] initWithRole:LGSurfaceRoleLiquidChrome cornerRadius:cfg.bubbleCornerRadius];
-    _previewIncomingBubble.customTonalFill = palette.incomingBubbleFill;
+    // High-contrast chromatic orb canvas behind the preview bubbles so curved optical refraction is immediately visible!
+    UIView *refractionStage = [[UIView alloc] init];
+    refractionStage.clipsToBounds = YES;
+    refractionStage.layer.cornerRadius = 20.0;
+    refractionStage.backgroundColor = [UIColor colorWithRed:0.06 green:0.08 blue:0.16 alpha:0.88];
+
+    UIView *orb1 = [[UIView alloc] initWithFrame:CGRectMake(-18, -14, 130, 130)];
+    orb1.backgroundColor = [palette.primary colorWithAlphaComponent:0.78];
+    orb1.layer.cornerRadius = 65.0;
+    [refractionStage addSubview:orb1];
+
+    UIView *orb2 = [[UIView alloc] initWithFrame:CGRectMake(175, 45, 145, 145)];
+    orb2.backgroundColor = [UIColor colorWithRed:0.96 green:0.26 blue:0.52 alpha:0.72];
+    orb2.layer.cornerRadius = 72.5;
+    [refractionStage addSubview:orb2];
+
+    UIView *orb3 = [[UIView alloc] initWithFrame:CGRectMake(85, 15, 95, 95)];
+    orb3.backgroundColor = [UIColor colorWithRed:0.08 green:0.82 blue:0.68 alpha:0.68];
+    orb3.layer.cornerRadius = 47.5;
+    [refractionStage addSubview:orb3];
+
+    UIStackView *stageBubbles = [[UIStackView alloc] init];
+    stageBubbles.axis = UILayoutConstraintAxisVertical;
+    stageBubbles.spacing = 12.0;
+    stageBubbles.translatesAutoresizingMaskIntoConstraints = NO;
+    [refractionStage addSubview:stageBubbles];
+
+    _previewIncomingBubble = [[LGLiquidGlassView alloc] initWithRole:LGSurfaceRoleLiquidChrome
+                                                        cornerRadius:cfg.bubbleCornerRadius
+                                                         interactive:YES];
+    _previewIncomingBubble.customTonalFill = nil; // Pure crystal-clear iOS 26 optical lens!
 
     UIStackView *inCol = [[UIStackView alloc] init];
     inCol.axis = UILayoutConstraintAxisVertical;
@@ -220,9 +253,10 @@
     [_previewIncomingBubble.contentView addSubview:inCol];
 
     UILabel *inText = [[UILabel alloc] init];
-    inText.text = @"Секретный инсайд — сейчас удалю для всех 👀";
+    inText.text = @"Зажми этот пузырь пальцем — настоящее iOS 26 Liquid Glass пружинит и преломляет свет ✨";
+    inText.textColor = [UIColor whiteColor];
     inText.numberOfLines = 0;
-    inText.font = [UIFont systemFontOfSize:14.5];
+    inText.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightMedium];
     [inCol addArrangedSubview:inText];
 
     _previewDeletedBadge = [[LGBubbleStatusBadgeView alloc] init];
@@ -234,15 +268,17 @@
     [inCol addArrangedSubview:_previewDeletedBadge];
 
     [NSLayoutConstraint activateConstraints:@[
-        [inCol.topAnchor constraintEqualToAnchor:_previewIncomingBubble.contentView.topAnchor constant:10.0],
-        [inCol.bottomAnchor constraintEqualToAnchor:_previewIncomingBubble.contentView.bottomAnchor constant:-10.0],
+        [inCol.topAnchor constraintEqualToAnchor:_previewIncomingBubble.contentView.topAnchor constant:11.0],
+        [inCol.bottomAnchor constraintEqualToAnchor:_previewIncomingBubble.contentView.bottomAnchor constant:-11.0],
         [inCol.leadingAnchor constraintEqualToAnchor:_previewIncomingBubble.contentView.leadingAnchor constant:14.0],
         [inCol.trailingAnchor constraintEqualToAnchor:_previewIncomingBubble.contentView.trailingAnchor constant:-14.0]
     ]];
-    [previewStack addArrangedSubview:_previewIncomingBubble];
+    [stageBubbles addArrangedSubview:_previewIncomingBubble];
 
-    _previewOutgoingBubble = [[LGLiquidGlassView alloc] initWithRole:LGSurfaceRoleMaterialTonal cornerRadius:cfg.bubbleCornerRadius];
-    _previewOutgoingBubble.customTonalFill = palette.outgoingBubbleFill;
+    _previewOutgoingBubble = [[LGLiquidGlassView alloc] initWithRole:LGSurfaceRoleMaterialTonal
+                                                        cornerRadius:cfg.bubbleCornerRadius
+                                                         interactive:YES];
+    _previewOutgoingBubble.customTonalFill = palette.primary;
 
     UIStackView *outCol = [[UIStackView alloc] init];
     outCol.axis = UILayoutConstraintAxisVertical;
@@ -252,9 +288,10 @@
     [_previewOutgoingBubble.contentView addSubview:outCol];
 
     UILabel *outText = [[UILabel alloc] init];
-    outText.text = @"Встречаемся сегодня в 20:30 у главного стеклянного атриума ✨ (нажми бейдж ↓)";
+    outText.text = @"А исходящие сочетают линзу UIGlassEffect с цветом Material You (тапни «✎ 1» ↓)";
+    outText.textColor = [UIColor whiteColor];
     outText.numberOfLines = 0;
-    outText.font = [UIFont systemFontOfSize:14.5];
+    outText.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightMedium];
     [outCol addArrangedSubview:outText];
 
     _previewEditedBadge = [[LGBubbleStatusBadgeView alloc] init];
@@ -269,26 +306,41 @@
     [outCol addArrangedSubview:_previewEditedBadge];
 
     [NSLayoutConstraint activateConstraints:@[
-        [outCol.topAnchor constraintEqualToAnchor:_previewOutgoingBubble.contentView.topAnchor constant:10.0],
-        [outCol.bottomAnchor constraintEqualToAnchor:_previewOutgoingBubble.contentView.bottomAnchor constant:-10.0],
+        [outCol.topAnchor constraintEqualToAnchor:_previewOutgoingBubble.contentView.topAnchor constant:11.0],
+        [outCol.bottomAnchor constraintEqualToAnchor:_previewOutgoingBubble.contentView.bottomAnchor constant:-11.0],
         [outCol.leadingAnchor constraintEqualToAnchor:_previewOutgoingBubble.contentView.leadingAnchor constant:14.0],
-        [outCol.trailingAnchor constraintEqualToAnchor:_previewOutgoingBubble.contentView.trailingAnchor constant:-14.0]
+        [outCol.trailingAnchor constraintEqualToAnchor:_previewOutgoingBubble.contentView.trailingAnchor constant:-14.0],
+
+        [stageBubbles.topAnchor constraintEqualToAnchor:refractionStage.topAnchor constant:14.0],
+        [stageBubbles.bottomAnchor constraintEqualToAnchor:refractionStage.bottomAnchor constant:-14.0],
+        [stageBubbles.leadingAnchor constraintEqualToAnchor:refractionStage.leadingAnchor constant:12.0],
+        [stageBubbles.trailingAnchor constraintEqualToAnchor:refractionStage.trailingAnchor constant:-12.0]
     ]];
-    [previewStack addArrangedSubview:_previewOutgoingBubble];
+    [previewStack addArrangedSubview:refractionStage];
     [_mainStack addArrangedSubview:previewCard];
 
-    // 2. Hybrid Visual Style Card (Material Tonal Card)
+    // 2. Hybrid Visual Style Card
     UIStackView *styleStack = nil;
     LGLiquidGlassView *styleCard = [self makeCardWithRole:LGSurfaceRoleMaterialTonal
-                                                    title:@"Стиль интерфейса (Liquid Glass ⇄ Material You)"
+                                                    title:@"Оптика iOS 26 UIGlassEffect ⇄ Material You"
                                                 bodyStack:&styleStack];
 
     [styleStack addArrangedSubview:[self makeSwitchRow:@"Кастомный UI движок"
-                                              subtitle:@"Чередует преломление Liquid Glass на панелях с тональными поверхностями Material You"
+                                              subtitle:@"Заменяет плоские пузыри Telegram на прозрачную линзу UIGlassEffect поверх живых обоев"
                                                initial:cfg.customUIEnabled
                                                 action:@selector(toggleCustomUI:)]];
 
-    UISegmentedControl *modeSeg = [[UISegmentedControl alloc] initWithItems:@[@"Гибрид 50/50", @"Liquid Glass", @"Material You"]];
+    [styleStack addArrangedSubview:[self makeSwitchRow:@"Кристальная линза iOS 26 (.clear)"
+                                              subtitle:@"Максимальное оптическое преломление краёв без матового замутнения"
+                                               initial:cfg.clearCrystalLens
+                                                action:@selector(toggleClearCrystalLens:)]];
+
+    [styleStack addArrangedSubview:[self makeSwitchRow:@"Физический отклик на палец (Flex Glass)"
+                                              subtitle:@"Нативное пружинящее растяжение стекла Apple _UIFlexInteraction при касании"
+                                               initial:cfg.interactiveFlexGlass
+                                                action:@selector(toggleInteractiveFlex:)]];
+
+    UISegmentedControl *modeSeg = [[UISegmentedControl alloc] initWithItems:@[@"Гибрид 50/50", @"Чистый Glass", @"Material You"]];
     modeSeg.selectedSegmentIndex = cfg.visualMode;
     [modeSeg addTarget:self action:@selector(visualModeChanged:) forControlEvents:UIControlEventValueChanged];
     [styleStack addArrangedSubview:modeSeg];
@@ -412,9 +464,13 @@
     LGConfig *cfg = [LGConfig shared];
     LGMaterialYouPalette *p = [LGMaterialYouPalette currentPaletteForTraitCollection:self.traitCollection];
     _previewIncomingBubble.cornerRadius = cfg.bubbleCornerRadius;
-    _previewIncomingBubble.customTonalFill = p.incomingBubbleFill;
+    _previewIncomingBubble.customTonalFill = nil;
+    [_previewIncomingBubble refreshAppearance];
+
     _previewOutgoingBubble.cornerRadius = cfg.bubbleCornerRadius;
-    _previewOutgoingBubble.customTonalFill = p.outgoingBubbleFill;
+    _previewOutgoingBubble.customTonalFill = p.primary;
+    [_previewOutgoingBubble refreshAppearance];
+
     [_rootBackdrop refreshAppearance];
 }
 
@@ -431,6 +487,8 @@
 #pragma mark - Control Actions
 
 - (void)toggleCustomUI:(UISwitch *)s { [LGConfig shared].customUIEnabled = s.isOn; }
+- (void)toggleClearCrystalLens:(UISwitch *)s { [LGConfig shared].clearCrystalLens = s.isOn; }
+- (void)toggleInteractiveFlex:(UISwitch *)s { [LGConfig shared].interactiveFlexGlass = s.isOn; }
 - (void)visualModeChanged:(UISegmentedControl *)s { [LGConfig shared].visualMode = (LGVisualMode)s.selectedSegmentIndex; }
 - (void)toggleWallpaperSeed:(UISwitch *)s { [LGConfig shared].extractSeedFromWallpaper = s.isOn; }
 - (void)blurSliderChanged:(UISlider *)s { [LGConfig shared].glassBlurIntensity = s.value; }

@@ -3,8 +3,6 @@
 NSNotificationName const LGConfigDidChangeNotification = @"com.liquidgram.configDidChange";
 NSNotificationName const LGMessageVaultDidUpdateNotification = @"com.liquidgram.vaultDidUpdate";
 
-static NSString * const kKeyPrefix = @"LG_";
-
 @interface LGConfig ()
 @property (nonatomic, strong, nullable) UIColor *cachedWallpaperSeed;
 @property (nonatomic, strong) NSUserDefaults *defaults;
@@ -21,6 +19,15 @@ static NSString * const kKeyPrefix = @"LG_";
     return instance;
 }
 
++ (BOOL)supportsNativeiOS26LiquidGlass {
+    static BOOL supported = NO;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        supported = (NSClassFromString(@"UIGlassEffect") != nil);
+    });
+    return supported;
+}
+
 - (instancetype)init {
     self = [super init];
     if (self) {
@@ -31,12 +38,14 @@ static NSString * const kKeyPrefix = @"LG_";
             @"LG_markSelfDeletes": @YES,
             @"LG_customUIEnabled": @YES,
             @"LG_visualMode": @(LGVisualModeAlternatingHybrid),
-            @"LG_glassBlurIntensity": @(0.82),
-            @"LG_specularRimIntensity": @(0.75),
-            @"LG_materialChromaBoost": @(1.08),
+            @"LG_clearCrystalLens": @YES,
+            @"LG_interactiveFlexGlass": @YES,
+            @"LG_glassBlurIntensity": @(0.42),
+            @"LG_specularRimIntensity": @(0.85),
+            @"LG_materialChromaBoost": @(1.12),
             @"LG_extractSeedFromWallpaper": @YES,
-            @"LG_seedColorHex": @"#5B7CFA",
-            @"LG_bubbleCornerRadius": @(20.0)
+            @"LG_seedColorHex": @"#8B5CF6",
+            @"LG_bubbleCornerRadius": @(21.0)
         }];
     }
     return self;
@@ -60,6 +69,8 @@ LG_BOOL_PROP(antiDeleteEnabled, setAntiDeleteEnabled, @"LG_antiDeleteEnabled")
 LG_BOOL_PROP(editHistoryEnabled, setEditHistoryEnabled, @"LG_editHistoryEnabled")
 LG_BOOL_PROP(markSelfDeletes, setMarkSelfDeletes, @"LG_markSelfDeletes")
 LG_BOOL_PROP(customUIEnabled, setCustomUIEnabled, @"LG_customUIEnabled")
+LG_BOOL_PROP(clearCrystalLens, setClearCrystalLens, @"LG_clearCrystalLens")
+LG_BOOL_PROP(interactiveFlexGlass, setInteractiveFlexGlass, @"LG_interactiveFlexGlass")
 LG_BOOL_PROP(extractSeedFromWallpaper, setExtractSeedFromWallpaper, @"LG_extractSeedFromWallpaper")
 
 LG_FLOAT_PROP(glassBlurIntensity, setGlassBlurIntensity, @"LG_glassBlurIntensity")
@@ -77,7 +88,7 @@ LG_FLOAT_PROP(bubbleCornerRadius, setBubbleCornerRadius, @"LG_bubbleCornerRadius
 }
 
 - (NSString *)seedColorHex {
-    return [self.defaults stringForKey:@"LG_seedColorHex"] ?: @"#5B7CFA";
+    return [self.defaults stringForKey:@"LG_seedColorHex"] ?: @"#8B5CF6";
 }
 
 - (void)setSeedColorHex:(NSString *)seedColorHex {
@@ -103,7 +114,7 @@ LG_FLOAT_PROP(bubbleCornerRadius, setBubbleCornerRadius, @"LG_bubbleCornerRadius
 + (UIColor *)colorFromHex:(NSString *)hexString {
     NSString *clean = [[hexString stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] uppercaseString];
     if ([clean hasPrefix:@"#"]) clean = [clean substringFromIndex:1];
-    if (clean.length != 6) return [UIColor colorWithRed:0.36 green:0.49 blue:0.98 alpha:1.0];
+    if (clean.length != 6) return [UIColor colorWithRed:0.55 green:0.36 blue:0.96 alpha:1.0];
     unsigned int rgb = 0;
     [[NSScanner scannerWithString:clean] scanHexInt:&rgb];
     return [UIColor colorWithRed:((rgb >> 16) & 0xFF) / 255.0
@@ -115,7 +126,8 @@ LG_FLOAT_PROP(bubbleCornerRadius, setBubbleCornerRadius, @"LG_bubbleCornerRadius
 - (void)resetToDefaults {
     NSArray<NSString *> *keys = @[
         @"LG_antiDeleteEnabled", @"LG_editHistoryEnabled", @"LG_markSelfDeletes",
-        @"LG_customUIEnabled", @"LG_visualMode", @"LG_glassBlurIntensity",
+        @"LG_customUIEnabled", @"LG_visualMode", @"LG_clearCrystalLens",
+        @"LG_interactiveFlexGlass", @"LG_glassBlurIntensity",
         @"LG_specularRimIntensity", @"LG_materialChromaBoost",
         @"LG_extractSeedFromWallpaper", @"LG_seedColorHex", @"LG_bubbleCornerRadius"
     ];

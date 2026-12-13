@@ -208,6 +208,62 @@ public enum HybridSurfaceRole {
     case outgoingBubble
 }
 
+/// Bridges Apple's genuine iOS 26 hardware UIGlassEffect (.clear / .regular + _UIFlexInteraction) into SwiftUI.
+private struct NativeiOS26GlassBackdrop: UIViewRepresentable {
+    let cornerRadius: CGFloat
+    let clearStyle: Bool
+    let tintColor: UIColor?
+    let interactive: Bool
+
+    static var isSupported: Bool {
+        NSClassFromString("UIGlassEffect") != nil
+    }
+
+    private static func buildGlassEffect(clear: Bool, tint: UIColor?, interactive: Bool) -> UIVisualEffect? {
+        guard let cls = NSClassFromString("UIGlassEffect") as? NSObject.Type else { return nil }
+        let styleSel = NSSelectorFromString("effectWithStyle:")
+        let obj: NSObject
+        if cls.responds(to: styleSel) {
+            typealias StyleFn = @convention(c) (AnyClass, Selector, Int) -> NSObject?
+            let imp = cls.method(for: styleSel)
+            let fn = unsafeBitCast(imp, to: StyleFn.self)
+            guard let created = fn(cls, styleSel, clear ? 1 : 0) else { return nil }
+            obj = created
+        } else {
+            obj = cls.init()
+        }
+
+        let tintSel = NSSelectorFromString("setTintColor:")
+        if obj.responds(to: tintSel) {
+            obj.perform(tintSel, with: tint)
+        }
+
+        let interSel = NSSelectorFromString("setInteractive:")
+        if obj.responds(to: interSel) {
+            typealias BoolFn = @convention(c) (NSObject, Selector, Bool) -> Void
+            let fn = unsafeBitCast(obj.method(for: interSel), to: BoolFn.self)
+            fn(obj, interSel, interactive)
+        }
+        return obj as? UIVisualEffect
+    }
+
+    func makeUIView(context: Context) -> UIVisualEffectView {
+        let effect = Self.buildGlassEffect(clear: clearStyle, tint: tintColor, interactive: interactive)
+        let v = UIVisualEffectView(effect: effect)
+        v.backgroundColor = .clear
+        v.layer.cornerCurve = .continuous
+        v.layer.cornerRadius = cornerRadius
+        return v
+    }
+
+    func updateUIView(_ uiView: UIVisualEffectView, context: Context) {
+        uiView.layer.cornerRadius = cornerRadius
+        if let effect = Self.buildGlassEffect(clear: clearStyle, tint: tintColor, interactive: interactive) {
+            uiView.effect = effect
+        }
+    }
+}
+
 public struct HybridGlassCardModifier: ViewModifier {
     @ObservedObject private var settings = AppSettings.shared
     @Environment(\.colorScheme) private var colorScheme
@@ -220,67 +276,91 @@ public struct HybridGlassCardModifier: ViewModifier {
         let rim = settings.specularRimStrength
         let mode = settings.visualMode
 
-        let tonalOpacity: Double = {
-            switch (role, mode) {
-            case (.liquidChrome, .liquidGlass): return 0.08
-            case (.liquidChrome, .hybrid5050):  return 0.16
-            case (.liquidChrome, .materialYou): return 0.34
-            case (.materialTonal, .liquidGlass): return 0.38
-            case (.materialTonal, .hybrid5050):  return 0.72
-            case (.materialTonal, .materialYou): return 0.90
-            case (.outgoingBubble, .liquidGlass): return 0.50
-            case (.outgoingBubble, .hybrid5050):  return 0.80
-            case (.outgoingBubble, .materialYou): return 0.95
-            }
-        }()
+        if NativeiOS26GlassBackdrop.isSupported {
+            let useClear = (mode != .materialYou) || (role == .liquidChrome)
+            let uiTint: UIColor? = {
+                switch role {
+                case .liquidChrome:
+                    return mode == .liquidGlass ? nil : UIColor(palette.primary).withAlphaComponent(0.10 * settings.glassBlurOpacity)
+                case .materialTonal:
+                    return UIColor(palette.surfaceContainer).withAlphaComponent(0.28 * settings.glassBlurOpacity)
+                case .outgoingBubble:
+                    return UIColor(palette.primary).withAlphaComponent(mode == .materialYou ? 0.52 : 0.34)
+                }
+            }()
 
-        let fillTint: Color = {
-            switch role {
-            case .liquidChrome: return palette.primaryContainer
-            case .materialTonal: return palette.surfaceContainer
-            case .outgoingBubble: return palette.outgoingBubbleFill
-            }
-        }()
+            content
+                .background(
+                    NativeiOS26GlassBackdrop(
+                        cornerRadius: cornerRadius,
+                        clearStyle: useClear,
+                        tintColor: uiTint,
+                        interactive: true
+                    )
+                )
+        } else {
+            let tonalOpacity: Double = {
+                switch (role, mode) {
+                case (.liquidChrome, .liquidGlass): return 0.08
+                case (.liquidChrome, .hybrid5050):  return 0.16
+                case (.liquidChrome, .materialYou): return 0.34
+                case (.materialTonal, .liquidGlass): return 0.38
+                case (.materialTonal, .hybrid5050):  return 0.72
+                case (.materialTonal, .materialYou): return 0.90
+                case (.outgoingBubble, .liquidGlass): return 0.50
+                case (.outgoingBubble, .hybrid5050):  return 0.80
+                case (.outgoingBubble, .materialYou): return 0.95
+                }
+            }()
 
-        content
-            .background(
-                ZStack {
+            let fillTint: Color = {
+                switch role {
+                case .liquidChrome: return palette.primaryContainer
+                case .materialTonal: return palette.surfaceContainer
+                case .outgoingBubble: return palette.outgoingBubbleFill
+                }
+            }()
+
+            content
+                .background(
+                    ZStack {
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .fill(.ultraThinMaterial)
+                            .opacity(settings.glassBlurOpacity)
+
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .fill(fillTint.opacity(tonalOpacity))
+
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    colors: [
+                                        .white.opacity((palette.isDark ? 0.22 : 0.50) * rim),
+                                        .clear,
+                                        palette.primary.opacity(0.10 * rim)
+                                    ],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                    }
+                )
+                .overlay(
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .fill(.ultraThinMaterial)
-                        .opacity(settings.glassBlurOpacity)
-
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .fill(fillTint.opacity(tonalOpacity))
-
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .fill(
+                        .strokeBorder(
                             LinearGradient(
                                 colors: [
-                                    .white.opacity((palette.isDark ? 0.22 : 0.50) * rim),
-                                    .clear,
-                                    palette.primary.opacity(0.10 * rim)
+                                    .white.opacity((palette.isDark ? 0.52 : 0.82) * rim),
+                                    palette.primary.opacity(0.36 * rim),
+                                    .white.opacity(0.08 * rim)
                                 ],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
-                            )
+                            ),
+                            lineWidth: 1.1
                         )
-                }
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(
-                        LinearGradient(
-                            colors: [
-                                .white.opacity((palette.isDark ? 0.52 : 0.82) * rim),
-                                palette.primary.opacity(0.36 * rim),
-                                .white.opacity(0.08 * rim)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 1.1
-                    )
-            )
+                )
+        }
     }
 }
 

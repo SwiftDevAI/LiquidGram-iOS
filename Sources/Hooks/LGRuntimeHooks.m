@@ -19,6 +19,7 @@ static const void *kLGBubbleTextCacheKey  = &kLGBubbleTextCacheKey;
 static const void *kLGGestureInstalledKey = &kLGGestureInstalledKey;
 
 static NSHashTable *gMountedBubbleNodes = nil;
+static NSHashTable *gMountedBgNodes = nil;
 
 #pragma mark - Safe Swizzle Helpers (Zero CydiaSubstrate Dependency)
 
@@ -238,9 +239,22 @@ static void lg_styleNavigationBarView(UIView *navView) {
 
 static void lg_styleChatBubbleBackgroundNode(id bgNode, UIView *bgView) {
     if (!bgView) return;
+    if (bgNode) {
+        @synchronized (gMountedBgNodes) {
+            [gMountedBgNodes addObject:bgNode];
+        }
+    }
+
+    LGLiquidGlassView *glass = objc_getAssociatedObject(bgView, kLGGlassOverlayKey);
+
     if (![LGConfig shared].customUIEnabled) {
-        LGLiquidGlassView *existing = objc_getAssociatedObject(bgView, kLGGlassOverlayKey);
-        existing.hidden = YES;
+        glass.hidden = YES;
+        for (UIView *sub in bgView.subviews) {
+            if (sub != glass) sub.alpha = 1.0;
+        }
+        for (CALayer *sublayer in bgView.layer.sublayers) {
+            if (glass == nil || sublayer != glass.layer) sublayer.opacity = 1.0f;
+        }
         return;
     }
 
@@ -251,20 +265,36 @@ static void lg_styleChatBubbleBackgroundNode(id bgNode, UIView *bgView) {
     BOOL isOutgoing = (dir == 1) ||
                       (dir == -1 && bgView.superview && CGRectGetMidX(bgView.frame) > CGRectGetMidX(bgView.superview.bounds));
 
-    // Alternating hybrid design: Outgoing = Material You Tonal; Incoming = Liquid Glass Chrome
+    // Alternating hybrid design:
+    // Incoming = Pure crystal-clear iOS 26 UIGlassEffect(.clear) optical lens refracting the live wallpaper
+    // Outgoing = Material You Monet-tinted iOS 26 UIGlassEffect optical lens
     LGSurfaceRole role = isOutgoing ? LGSurfaceRoleMaterialTonal : LGSurfaceRoleLiquidChrome;
-    LGLiquidGlassView *glass = objc_getAssociatedObject(bgView, kLGGlassOverlayKey);
     if (!glass) {
-        glass = [[LGLiquidGlassView alloc] initWithRole:role cornerRadius:cfg.bubbleCornerRadius];
+        glass = [[LGLiquidGlassView alloc] initWithRole:role cornerRadius:cfg.bubbleCornerRadius interactive:NO];
         glass.userInteractionEnabled = NO;
         objc_setAssociatedObject(bgView, kLGGlassOverlayKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [bgView addSubview:glass];
     }
+
+    // CRITICAL: Hide Telegram's opaque solid bubble bitmap underneath so UIGlassEffect's CABackdropLayer
+    // directly lenses and refracts the real animated chat wallpaper behind every bubble!
+    for (UIView *sub in bgView.subviews) {
+        if (sub != glass) {
+            sub.alpha = 0.0;
+        }
+    }
+    for (CALayer *sublayer in bgView.layer.sublayers) {
+        if (sublayer != glass.layer) {
+            sublayer.opacity = 0.0f;
+        }
+    }
+
     glass.hidden = NO;
     glass.role = role;
     glass.cornerRadius = cfg.bubbleCornerRadius;
-    glass.customTonalFill = isOutgoing ? palette.outgoingBubbleFill : palette.incomingBubbleFill;
-    glass.frame = CGRectInset(bgView.bounds, 1.0, 1.0);
+    glass.customTonalFill = isOutgoing ? palette.primary : nil;
+    glass.frame = CGRectInset(bgView.bounds, 1.0, 0.5);
+    [glass refreshAppearance];
 }
 
 static void lg_decorateBubbleItemNode(id bubbleNode, UIView *bubbleView) {
@@ -421,6 +451,7 @@ __attribute__((constructor))
 static void LiquidGramInitialize(void) {
     @autoreleasepool {
         gMountedBubbleNodes = [NSHashTable weakObjectsHashTable];
+        gMountedBgNodes = [NSHashTable weakObjectsHashTable];
         (void)[LGConfig shared];
         (void)[LGMessageVault shared];
 
@@ -442,6 +473,22 @@ static void LiquidGramInitialize(void) {
                                                            queue:[NSOperationQueue mainQueue]
                                                       usingBlock:^(__unused NSNotification *note) {
             lg_refreshAllMountedBubbles();
+        }];
+
+        [[NSNotificationCenter defaultCenter] addObserverForName:LGConfigDidChangeNotification
+                                                          object:nil
+                                                           queue:[NSOperationQueue mainQueue]
+                                                      usingBlock:^(__unused NSNotification *note) {
+            NSArray *bgs = nil;
+            @synchronized (gMountedBgNodes) {
+                bgs = [gMountedBgNodes allObjects];
+            }
+            for (id bgNode in bgs) {
+                UIView *v = lg_viewFromNode(bgNode);
+                if (v && v.window) {
+                    lg_styleChatBubbleBackgroundNode(bgNode, v);
+                }
+            }
         }];
 
         [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidFinishLaunchingNotification
