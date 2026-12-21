@@ -111,7 +111,8 @@ def main() -> int:
                     "CFBundleExecutable": "Telegram",
                     "CFBundleIdentifier": "ph.telegra.Telegraph",
                     "CFBundleDisplayName": "Telegram",
-                    "CFBundleIconName": "AppIcon",
+                    "CFBundleIconName": "AppIconLLC",
+                    "UISupportedDevices": ["iPhone16,2"],
                 },
                 fp,
             )
@@ -140,6 +141,8 @@ def main() -> int:
             assert "Payload/Telegram.app/Frameworks/LiquidGram.dylib" in names
             assert "Payload/Telegram.app/LGAppIcon60x60@3x.png" in names
             assert "Payload/Telegram.app/LGAppIcon76x76@2x~ipad.png" in names
+            assert "Payload/Telegram.app/BlueClassicIcon@3x.png" in names
+            assert "Payload/Telegram.app/IconDefault-60@3x.png" in names
             assert "Payload/Telegram.app/AppIcon1024x1024.png" in names
             assert "iTunesArtwork" in names
             assert not any("Watch" in n for n in names)
@@ -147,9 +150,18 @@ def main() -> int:
             patched_plist = plistlib.loads(zf.read("Payload/Telegram.app/Info.plist"))
             assert patched_plist["CFBundleDisplayName"] == "LiquidGram"
             assert patched_plist["CFBundleIdentifier"] == "ph.telegra.LiquidGram"
-            assert "CFBundleIconName" not in patched_plist
-            assert "LGAppIcon60x60" in patched_plist["CFBundleIcons"]["CFBundlePrimaryIcon"]["CFBundleIconFiles"]
+            assert "UISupportedDevices" not in patched_plist
             assert "LiquidGramGlass" in patched_plist["CFBundleIcons"]["CFBundleAlternateIcons"]
+
+            if "Payload/Telegram.app/Assets.car" in names:
+                # macOS with xcrun actool compiled genuine Apple Assets.car!
+                assert len(zf.read("Payload/Telegram.app/Assets.car")) > 4096
+                assert patched_plist["CFBundleIconName"] == "AppIcon"
+                assert "AppIcon60x60" in patched_plist["CFBundleIcons"]["CFBundlePrimaryIcon"]["CFBundleIconFiles"]
+            else:
+                # Non-macOS fallback without actool
+                assert "CFBundleIconName" not in patched_plist
+                assert "LGAppIcon60x60" in patched_plist["CFBundleIcons"]["CFBundlePrimaryIcon"]["CFBundleIconFiles"]
 
     print("[PASS] All Mach-O arm64 LC_LOAD_DYLIB & IPA Patching pipeline tests passed!")
     return 0

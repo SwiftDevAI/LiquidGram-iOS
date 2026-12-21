@@ -509,12 +509,30 @@
         [sender setTitle:@"✓ Основная иконка LiquidGram активна" forState:UIControlStateNormal];
         return;
     }
-    NSString *targetIcon = [UIApplication sharedApplication].alternateIconName ? nil : @"LiquidGramGlass";
-    [[UIApplication sharedApplication] setAlternateIconName:targetIcon completionHandler:^(NSError * _Nullable error) {
+    NSString *current = [UIApplication sharedApplication].alternateIconName;
+    if ([current isEqualToString:@"LiquidGramGlass"] || [current isEqualToString:@"BlueClassic"]) {
+        [[UIApplication sharedApplication] setAlternateIconName:nil completionHandler:^(__unused NSError * _Nullable err) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [sender setTitle:@"Установить иконку LiquidGram Glass" forState:UIControlStateNormal];
+            });
+        }];
+        return;
+    }
+    [[UIApplication sharedApplication] setAlternateIconName:@"LiquidGramGlass" completionHandler:^(NSError * _Nullable error) {
+        if (error) {
+            // Fallback to Telegram's pre-registered "BlueClassic" slot (patched with LiquidGram PNGs outside Assets.car!)
+            [[UIApplication sharedApplication] setAlternateIconName:@"BlueClassic" completionHandler:^(NSError * _Nullable fallbackErr) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (!fallbackErr) {
+                        [sender setTitle:@"✓ Иконка LiquidGram Glass установлена" forState:UIControlStateNormal];
+                    } else {
+                        [sender setTitle:@"Используйте Web-патчер IPA для замены иконки" forState:UIControlStateNormal];
+                    }
+                });
+            }];
+            return;
+        }
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (error) {
-                [[UIApplication sharedApplication] setAlternateIconName:nil completionHandler:nil];
-            }
             [sender setTitle:@"✓ Иконка LiquidGram Glass установлена" forState:UIControlStateNormal];
         });
     }];
