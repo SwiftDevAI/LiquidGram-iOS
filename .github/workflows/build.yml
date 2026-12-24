@@ -39,7 +39,7 @@ jobs:
   build-dylib-and-patch:
     name: Build LiquidGram.dylib, Assets.car & Ready-to-Install LiquidGram.ipa
     if: ${{ github.event_name != 'release' || github.event.release.tag_name == 'base-ipa' }}
-    runs-on: macos-15
+    runs-on: macos-15-intel
 
     steps:
       - name: Checkout repository
