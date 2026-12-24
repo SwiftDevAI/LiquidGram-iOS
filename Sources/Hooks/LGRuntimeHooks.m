@@ -340,9 +340,9 @@ static void lg_styleChatBubbleBackgroundNode(id bgNode, UIView *bgView) {
                       (dir == -1 && bgView.superview && CGRectGetMidX(bgView.frame) > CGRectGetMidX(bgView.superview.bounds));
 
     LGSurfaceRole role = isOutgoing ? LGSurfaceRoleMaterialTonal : LGSurfaceRoleLiquidChrome;
-    if (cfg.visualMode == LGVisualModePureLiquidGlass) {
+    if (cfg.visualMode == LGVisualModeLiquidGlassFocus) {
         role = LGSurfaceRoleLiquidChrome;
-    } else if (cfg.visualMode == LGVisualModePureMaterialYou) {
+    } else if (cfg.visualMode == LGVisualModeMaterialYouFocus) {
         role = LGSurfaceRoleMaterialTonal;
     }
 
