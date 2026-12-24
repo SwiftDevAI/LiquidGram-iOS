@@ -107,13 +107,20 @@ def main() -> int:
         (app_dir / "Extensions" / "WidgetRuntime.appex").mkdir(parents=True)
         (app_dir / "Extensions" / "Telegram.appexpt").write_bytes(b"stub")
         (app_dir / "Telegram").write_bytes(build_synthetic_arm64_macho())
+        orig_assets_car = b"ORIGINAL_17MB_TELEGRAM_UI_ASSETS_CAR_SENTINEL" * 200
+        (app_dir / "Assets.car").write_bytes(orig_assets_car)
         with (app_dir / "Info.plist").open("wb") as fp:
             plistlib.dump(
                 {
                     "CFBundleExecutable": "Telegram",
                     "CFBundleIdentifier": "ph.telegra.Telegraph",
                     "CFBundleDisplayName": "Telegram",
-                    "CFBundleIconName": "AppIconLLC",
+                    "CFBundleIcons": {
+                        "CFBundlePrimaryIcon": {
+                            "CFBundleIconName": "Telegram",
+                            "CFBundleIconFiles": ["Telegram60x60"],
+                        }
+                    },
                     "UISupportedDevices": ["iPhone16,2"],
                 },
                 fp,
@@ -140,13 +147,16 @@ def main() -> int:
         assert out_ipa.is_file()
         with zipfile.ZipFile(out_ipa, "r") as zf:
             names = set(zf.namelist())
+            # CRITICAL: Original Assets.car must be preserved 100% byte-for-byte intact!
+            assert zf.read("Payload/Telegram.app/Assets.car") == orig_assets_car
             assert "Payload/Telegram.app/Frameworks/LiquidGramFramework.framework/LiquidGramFramework" in names
             assert "Payload/Telegram.app/Frameworks/LiquidGramFramework.framework/Info.plist" in names
             fw_pl = plistlib.loads(zf.read("Payload/Telegram.app/Frameworks/LiquidGramFramework.framework/Info.plist"))
             assert fw_pl["CFBundlePackageType"] == "FMWK"
             assert fw_pl["CFBundleIdentifier"] == "ph.telegra.LiquidGram.LiquidGram"
             assert "Payload/Telegram.app/LGAppIcon60x60@3x.png" in names
-            assert "Payload/Telegram.app/LGAppIcon76x76@2x~ipad.png" in names
+            assert "Payload/Telegram.app/Telegram60x60@3x.png" in names
+            assert "Payload/Telegram.app/Telegram76x76@2x~ipad.png" in names
             assert "Payload/Telegram.app/BlueClassicIcon@3x.png" in names
             assert "Payload/Telegram.app/IconDefault-60@3x.png" in names
             assert "Payload/Telegram.app/AppIcon1024x1024.png" in names
@@ -159,17 +169,11 @@ def main() -> int:
             assert patched_plist["CFBundleDisplayName"] == "LiquidGram"
             assert patched_plist["CFBundleIdentifier"] == "ph.telegra.LiquidGram"
             assert "UISupportedDevices" not in patched_plist
+            assert "CFBundleIconName" not in patched_plist
+            assert "CFBundleIconName" not in patched_plist["CFBundleIcons"]["CFBundlePrimaryIcon"]
+            assert "LGAppIcon60x60" in patched_plist["CFBundleIcons"]["CFBundlePrimaryIcon"]["CFBundleIconFiles"]
+            assert "Telegram60x60" in patched_plist["CFBundleIcons"]["CFBundlePrimaryIcon"]["CFBundleIconFiles"]
             assert "LiquidGramGlass" in patched_plist["CFBundleIcons"]["CFBundleAlternateIcons"]
-
-            if "Payload/Telegram.app/Assets.car" in names:
-                # macOS with xcrun actool compiled genuine Apple Assets.car!
-                assert len(zf.read("Payload/Telegram.app/Assets.car")) > 4096
-                assert patched_plist["CFBundleIconName"] == "AppIcon"
-                assert "AppIcon60x60" in patched_plist["CFBundleIcons"]["CFBundlePrimaryIcon"]["CFBundleIconFiles"]
-            else:
-                # Non-macOS fallback without actool
-                assert "CFBundleIconName" not in patched_plist
-                assert "LGAppIcon60x60" in patched_plist["CFBundleIcons"]["CFBundlePrimaryIcon"]["CFBundleIconFiles"]
 
     print("[PASS] All Mach-O arm64 LC_LOAD_DYLIB & IPA Patching pipeline tests passed!")
     return 0

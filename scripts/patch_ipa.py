@@ -1,20 +1,22 @@
 #!/usr/bin/env python3
 """
-Automated iOS IPA Patcher for LiquidGram (Sideloadly / AltStore / SideStore / Feather / TrollStore).
+Automated iOS IPA Patcher for LiquidGram (Sideloadly / SideStore / AltStore / Feather / TrollStore).
 
 1. Unpacks a decrypted Telegram.ipa (or host .ipa).
-2. Injects LiquidGram.dylib into Payload/<App>.app/Frameworks/LiquidGram.dylib and adds LC_LOAD_DYLIB.
-3. On macOS with Xcode (`xcrun actool`), compiles a genuine Apple `Assets.car` containing our custom
-   Liquid Glass x Material You AppIcon under `AppIcon`, `AppIconLLC`, `BlueIcon`, and `Telegram` so
-   Sideloadly (free mode, without Patreon/Guru!) and iOS 15–26 display our custom icon out of the box.
-4. Also writes loose bundle & `BlueClassicIcon` PNGs + `iTunesArtwork` (so Sideloadly's desktop UI
-   and in-app icon switching also show our Liquid Glass icon).
-5. Strips `PlugIns`, `Watch`, and `UISupportedDevices` (for universal Sideloadly compatibility),
-   ad-hoc signs on macOS, and repacks the ready-to-install `.ipa`.
+2. Packages LiquidGram.dylib as a first-party Apple framework bundle:
+   `Payload/<App>.app/Frameworks/LiquidGramFramework.framework/LiquidGramFramework` (`pkg=FMWK`),
+   injects `LC_LOAD_DYLIB` into the main executable, and rebinds `_SecItem*` imports in
+   `LC_DYLD_CHAINED_FIXUPS` of sibling frameworks (`TelegramUIFramework`, `MtProtoKitFramework`)
+   directly to `_LG_SecI*` — zero runtime `vm_protect` on iOS 27 `SG_READ_ONLY` `__DATA_CONST`!
+3. Keeps `Payload/<App>.app/Assets.car` (17.3 MB of 2,000+ Telegram UI vector icons & colors!)
+   100% BYTE-FOR-BYTE INTACT while overriding `CFBundleIcons -> CFBundlePrimaryIcon` in `Info.plist`
+   (removing `CFBundleIconName`) + writing `LGAppIcon*`, `Telegram60x60*`, `BlueClassicIcon*`, and
+   `iTunesArtwork` so free Sideloadly and SideStore install our Liquid Glass icon automatically!
+4. Strips `PlugIns/`, `Extensions/` (`WidgetRuntime.appex`), `AppClips/`, `XPCServices/`, `Watch/`,
+   and `UISupportedDevices`, ad-hoc signs on macOS, and repacks the ready-to-install `.ipa`.
 """
 
 import argparse
-import json
 import os
 import plistlib
 import shutil
@@ -24,12 +26,12 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-from inject_macho import inject_dylib
+from inject_macho import inject_dylib, rebind_chained_secitem_imports
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_ICON_PATH = REPO_ROOT / "Resources" / "AppIcon.png"
 
-# Standard iOS & iPadOS bundle icon filenames + Telegram-iOS loose default/alternate PNGs
+# Standard iOS & iPadOS bundle icon filenames + Telegram 13.5 primary (`Telegram60x60*`) & `BlueClassicIcon*` PNGs
 IOS_ICON_SPECS: list[tuple[str, int]] = [
     ("LGAppIcon20x20@2x.png", 40),
     ("LGAppIcon20x20@3x.png", 60),
@@ -41,11 +43,16 @@ IOS_ICON_SPECS: list[tuple[str, int]] = [
     ("LGAppIcon60x60@3x.png", 180),
     ("LGAppIcon76x76@2x~ipad.png", 152),
     ("LGAppIcon83.5x83.5@2x~ipad.png", 167),
+    # Telegram 13.5 primary loose bundle icons referenced in CFBundlePrimaryIcon
+    ("Telegram60x60@2x.png", 120),
+    ("Telegram60x60@3x.png", 180),
+    ("Telegram76x76@2x~ipad.png", 152),
+    ("Telegram83.5x83.5@2x~ipad.png", 167),
     ("AppIcon60x60@2x.png", 120),
     ("AppIcon60x60@3x.png", 180),
     ("AppIcon76x76@2x~ipad.png", 152),
     ("AppIcon1024x1024.png", 1024),
-    # Telegram-iOS loose bundle icons & "Classic" alternate icon (bypasses iOS 26 Assets.car!)
+    # Telegram-iOS default & "Classic" alternate icon (bypasses Assets.car completely)
     ("IconDefault-60@2x.png", 120),
     ("IconDefault-60@3x.png", 180),
     ("IconDefault-76.png", 76),
@@ -60,28 +67,6 @@ IOS_ICON_SPECS: list[tuple[str, int]] = [
     ("BlueClassicIconLargeIpad@2x.png", 167),
     ("BlueClassicNotificationIcon@2x.png", 40),
     ("BlueClassicNotificationIcon@3x.png", 60),
-]
-
-# Apple Asset Catalog (.appiconset) slots for xcrun actool compilation into Assets.car
-ACTOOL_ICON_SLOTS: list[tuple[str, str, str, int]] = [
-    ("iphone", "20x20", "2x", 40),
-    ("iphone", "20x20", "3x", 60),
-    ("iphone", "29x29", "2x", 58),
-    ("iphone", "29x29", "3x", 87),
-    ("iphone", "40x40", "2x", 80),
-    ("iphone", "40x40", "3x", 120),
-    ("iphone", "60x60", "2x", 120),
-    ("iphone", "60x60", "3x", 180),
-    ("ipad", "20x20", "1x", 20),
-    ("ipad", "20x20", "2x", 40),
-    ("ipad", "29x29", "1x", 29),
-    ("ipad", "29x29", "2x", 58),
-    ("ipad", "40x40", "1x", 40),
-    ("ipad", "40x40", "2x", 80),
-    ("ipad", "76x76", "1x", 76),
-    ("ipad", "76x76", "2x", 152),
-    ("ipad", "83.5x83.5", "2x", 167),
-    ("ios-marketing", "1024x1024", "1x", 1024),
 ]
 
 
@@ -130,97 +115,13 @@ def resize_png(src_png: Path, dst_png: Path, size_px: int) -> None:
     shutil.copy2(src_png, dst_png)
 
 
-def try_compile_assets_car_with_actool(
-    app_dir: Path,
-    icon_cache: dict[int, Path],
-    work_dir: Path,
-    primary_icon_names: tuple[str, ...] = ("AppIcon", "AppIconLLC", "BlueIcon", "Telegram"),
-) -> dict | None:
-    """
-    On macOS with Xcode Command Line Tools / Xcode, compiles a genuine Apple `Assets.car`
-    directly into `app_dir` using `xcrun actool` so Sideloadly (free version) and iOS 15–26
-    load the LiquidGram icon natively from `Assets.car`.
-    Returns the partial Info.plist dict generated by `actool` on success, or None if unavailable.
-    """
-    xcrun_bin = shutil.which("xcrun")
-    if not xcrun_bin:
-        return None
-    probe = subprocess.run([xcrun_bin, "--find", "actool"], capture_output=True, text=True)
-    if probe.returncode != 0:
-        return None
-
-    xcassets_dir = work_dir / "LiquidGramAssets.xcassets"
-    xcassets_dir.mkdir(parents=True, exist_ok=True)
-    (xcassets_dir / "Contents.json").write_text(
-        json.dumps({"info": {"author": "xcode", "version": 1}}, indent=2),
-        encoding="utf-8",
-    )
-
-    for set_name in primary_icon_names:
-        set_dir = xcassets_dir / f"{set_name}.appiconset"
-        set_dir.mkdir(parents=True, exist_ok=True)
-        images_manifest = []
-        for idiom, pt_size, scale, px in ACTOOL_ICON_SLOTS:
-            fname = f"icon_{idiom}_{pt_size}@{scale}.png"
-            shutil.copy2(icon_cache[px], set_dir / fname)
-            images_manifest.append(
-                {
-                    "idiom": idiom,
-                    "size": pt_size,
-                    "scale": scale,
-                    "filename": fname,
-                }
-            )
-        (set_dir / "Contents.json").write_text(
-            json.dumps(
-                {
-                    "images": images_manifest,
-                    "info": {"author": "xcode", "version": 1},
-                },
-                indent=2,
-            ),
-            encoding="utf-8",
-        )
-
-    # Remove old Assets.car (which in Telegram-iOS only holds default app icons) before compiling fresh catalog
-    old_car = app_dir / "Assets.car"
-    backup_car = work_dir / "Assets.car.bak"
-    if old_car.is_file():
-        shutil.move(str(old_car), str(backup_car))
-
-    partial_plist = work_dir / "actool_partial_info.plist"
-    cmd = [
-        xcrun_bin,
-        "actool",
-        str(xcassets_dir),
-        "--compile",
-        str(app_dir),
-        "--platform",
-        "iphoneos",
-        "--minimum-deployment-target",
-        "15.0",
-        "--app-icon",
-        "AppIcon",
-        "--include-all-app-icons",
-        "--output-partial-info-plist",
-        str(partial_plist),
-    ]
-    res = subprocess.run(cmd, capture_output=True, text=True)
-    new_car = app_dir / "Assets.car"
-    if res.returncode != 0 or not new_car.is_file() or not partial_plist.is_file():
-        print(f"[patch_ipa] actool fallback (rc={res.returncode}): {res.stderr.strip()}")
-        if backup_car.is_file() and not new_car.is_file():
-            shutil.move(str(backup_car), str(old_car))
-        return None
-
-    print(f"[patch_ipa] Compiled native Apple Assets.car via xcrun actool ({new_car.stat().st_size} bytes)")
-    with partial_plist.open("rb") as fp:
-        return plistlib.load(fp)
-
-
 def embed_app_icon(app_dir: Path, plist_data: dict, icon_path: Path, ipa_root_dir: Path, work_dir: Path) -> None:
-    """Compiles Assets.car (on macOS) + loose iOS/iPadOS AppIcon PNGs, updates Info.plist, and writes iTunesArtwork."""
-    needed_sizes = sorted({px for _, px in IOS_ICON_SPECS} | {px for _, _, _, px in ACTOOL_ICON_SLOTS} | {1024})
+    """
+    Writes all iOS/iPadOS AppIcon PNGs + iTunesArtwork and switches Info.plist's primary icon
+    from Assets.car (`CFBundleIconName`) to our loose bundle PNGs while keeping `Assets.car`
+    (17.3 MB of internal Telegram UI icons & colors) 100% untouched!
+    """
+    needed_sizes = sorted({px for _, px in IOS_ICON_SPECS} | {1024})
     cache_dir = work_dir / "icon_px_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
     icon_cache: dict[int, Path] = {}
@@ -229,21 +130,35 @@ def embed_app_icon(app_dir: Path, plist_data: dict, icon_path: Path, ipa_root_di
         resize_png(icon_path, cached_file, px)
         icon_cache[px] = cached_file
 
-    # 1. Write all loose bundle PNGs & Telegram BlueClassicIcon PNGs
     for filename, px in IOS_ICON_SPECS:
         shutil.copy2(icon_cache[px], app_dir / filename)
 
-    # 2. Write 1024x1024 iTunesArtwork at IPA root so Sideloadly / Feather / ESign / AltStore display it immediately
+    # Write 1024x1024 iTunesArtwork at IPA root so Sideloadly / SideStore / Feather display it immediately
     shutil.copy2(icon_cache[1024], ipa_root_dir / "iTunesArtwork")
+
+    # CRITICAL: Do NOT touch or delete Payload/Telegram.app/Assets.car (17.3 MB of Telegram UI assets)!
+    # Removing `CFBundleIconName` from Info.plist tells iOS SpringBoard to load our loose PNGs for the
+    # Home Screen icon while UIImage(named:in:) inside the app still reads all 2,000+ UI icons from Assets.car!
+    plist_data.pop("CFBundleIconName", None)
+    plist_data.pop("CFBundleIconFile", None)
 
     iphone_files = [
         "LGAppIcon20x20",
         "LGAppIcon29x29",
         "LGAppIcon40x40",
         "LGAppIcon60x60",
+        "Telegram60x60",
     ]
     ipad_files = [
         *iphone_files,
+        "LGAppIcon76x76",
+        "LGAppIcon83.5x83.5",
+        "Telegram76x76",
+    ]
+
+    plist_data["CFBundleIconFiles"] = [
+        "LGAppIcon60x60",
+        "Telegram60x60",
         "LGAppIcon76x76",
         "LGAppIcon83.5x83.5",
     ]
@@ -258,35 +173,6 @@ def embed_app_icon(app_dir: Path, plist_data: dict, icon_path: Path, ipa_root_di
         "UIPrerenderedIcon": True,
     }
 
-    # 3. Try compiling genuine Apple Assets.car via xcrun actool (100% Sideloadly & iOS 26 compatible!)
-    actool_plist = try_compile_assets_car_with_actool(app_dir, icon_cache, work_dir)
-    if actool_plist and "CFBundleIcons" in actool_plist:
-        plist_data["CFBundleIconName"] = "AppIcon"
-        plist_data.pop("CFBundleIconFile", None)
-
-        gen_iphone = dict(actool_plist.get("CFBundleIcons", {}))
-        merged_alt_iphone = dict(alt_icons)
-        if isinstance(gen_iphone.get("CFBundleAlternateIcons"), dict):
-            merged_alt_iphone.update(gen_iphone["CFBundleAlternateIcons"])
-        gen_iphone["CFBundleAlternateIcons"] = merged_alt_iphone
-        plist_data["CFBundleIcons"] = gen_iphone
-
-        gen_ipad = dict(actool_plist.get("CFBundleIcons~ipad", gen_iphone))
-        merged_alt_ipad = dict(alt_icons)
-        if isinstance(gen_ipad.get("CFBundleAlternateIcons"), dict):
-            merged_alt_ipad.update(gen_ipad["CFBundleAlternateIcons"])
-        gen_ipad["CFBundleAlternateIcons"] = merged_alt_ipad
-        plist_data["CFBundleIcons~ipad"] = gen_ipad
-        return
-
-    # 4. Non-macOS fallback: remove Asset Catalog primary icon keys so SpringBoard loads our bundle PNGs
-    plist_data.pop("CFBundleIconName", None)
-    plist_data.pop("CFBundleIconFile", None)
-    plist_data["CFBundleIconFiles"] = [
-        "LGAppIcon60x60",
-        "LGAppIcon76x76",
-        "LGAppIcon83.5x83.5",
-    ]
     plist_data["CFBundleIcons"] = {
         "CFBundlePrimaryIcon": {
             "CFBundleIconFiles": iphone_files,
@@ -354,7 +240,6 @@ def patch_ipa(
         effective_bundle_id = custom_bundle_id if custom_bundle_id else orig_bundle_id
 
         # Package LiquidGram as a standard Apple .framework bundle (Payload/<App>.app/Frameworks/LiquidGramFramework.framework)
-        # so Sideloadly, SideStore (AltSign), AltStore, Feather, and ESign always re-sign it with the user's Team ID!
         frameworks_dir = app_dir / "Frameworks"
         frameworks_dir.mkdir(parents=True, exist_ok=True)
         old_loose_dylib = frameworks_dir / "LiquidGram.dylib"
@@ -408,12 +293,25 @@ def patch_ipa(
         run_if_exists(["codesign", "--remove-signature", str(main_binary)])
 
         slices = inject_dylib(main_binary, install_path, weak=False)
-        print(f"[patch_ipa] Injected {install_path} into {main_binary.name} ({slices} slice(s))")
+        rebound_main = rebind_chained_secitem_imports(main_binary, install_path)
+        print(f"[patch_ipa] Injected {install_path} into {main_binary.name} ({slices} slice(s), {rebound_main} SecItem rebinds)")
 
-        # Embed custom LiquidGram AppIcon (Assets.car via actool + loose PNGs + iTunesArtwork)
+        # Rebind _SecItem* -> _LG_SecI* in sibling frameworks' LC_DYLD_CHAINED_FIXUPS (e.g. TelegramUIFramework, MtProtoKitFramework)
+        for sub_fw_dir in sorted(frameworks_dir.glob("*.framework")):
+            if sub_fw_dir.name == "LiquidGramFramework.framework":
+                continue
+            sub_bin = sub_fw_dir / sub_fw_dir.stem
+            if sub_bin.is_file():
+                os.chmod(sub_bin, 0o755)
+                run_if_exists(["codesign", "--remove-signature", str(sub_bin)])
+                rebound = rebind_chained_secitem_imports(sub_bin, install_path)
+                if rebound > 0:
+                    print(f"[patch_ipa] Rebound {rebound} _SecItem* chained imports in {sub_fw_dir.name} -> LiquidGramFramework")
+
+        # Embed custom LiquidGram AppIcon while preserving 17.3 MB Assets.car 100% untouched!
         if icon_file and icon_file.is_file():
             embed_app_icon(app_dir, plist_data, icon_file, extract_root, work_dir)
-            print(f"[patch_ipa] Embedded custom iOS/iPadOS AppIcon from {icon_file}")
+            print(f"[patch_ipa] Embedded custom iOS/iPadOS AppIcon (Assets.car preserved intact)")
 
         # Remove App Store device-thinning restrictions so Sideloadly / SideStore can install on any iPhone/iPad
         plist_data.pop("UISupportedDevices", None)
@@ -424,7 +322,6 @@ def patch_ipa(
             plist_data["CFBundleName"] = custom_name
         if custom_bundle_id:
             plist_data["CFBundleIdentifier"] = custom_bundle_id
-            # Keep sibling framework bundle IDs aligned with custom_bundle_id prefix for SideStore / AltStore
             for sub_fw_plist_path in frameworks_dir.glob("*.framework/Info.plist"):
                 try:
                     sub_pl = plistlib.loads(sub_fw_plist_path.read_bytes())
@@ -440,8 +337,7 @@ def patch_ipa(
         with info_plist_path.open("wb") as fp:
             plistlib.dump(plist_data, fp)
 
-        # Clean Watch app & all App Extensions (PlugIns/, iOS 26 Extensions/WidgetRuntime.appex, AppClips/, XPCServices/)
-        # so SideStore, AltStore, and free-Apple-ID Sideloadly never fail with IXErrorDomain Mismatched bundle IDs!
+        # Clean Watch app & all App Extensions (PlugIns/, iOS 26/27 Extensions/WidgetRuntime.appex, AppClips/, XPCServices/)
         for watch_dir_name in ("Watch", "com.apple.WatchPlaceholder"):
             wdir = app_dir / watch_dir_name
             if wdir.exists():
@@ -458,7 +354,6 @@ def patch_ipa(
                 elif stray_ext.exists():
                     stray_ext.unlink()
 
-        # Remove embedded.mobileprovision & old _CodeSignature so Sideloadly / SideStore sign cleanly
         mobileprov = app_dir / "embedded.mobileprovision"
         if mobileprov.exists() and not keep_extensions:
             mobileprov.unlink()
@@ -467,9 +362,12 @@ def patch_ipa(
             if sig_dir.is_dir():
                 shutil.rmtree(sig_dir)
 
-        # Ad-hoc sign on macOS runners so TrollStore / LiveContainer / Sideloadly / SideStore work immediately
+        # Ad-hoc sign all frameworks and the main app bundle on macOS runners
         if shutil.which("ldid"):
-            run_if_exists(["ldid", "-S", str(dest_fw_bin)])
+            for fw in sorted(frameworks_dir.glob("*.framework")):
+                fw_exec = fw / fw.stem
+                if fw_exec.is_file():
+                    run_if_exists(["ldid", "-S", str(fw_exec)])
             run_if_exists(["ldid", "-S", str(main_binary)])
         elif shutil.which("codesign"):
             for fw in sorted(frameworks_dir.iterdir()):
@@ -490,7 +388,7 @@ def patch_ipa(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Patch an iOS IPA with LiquidGram.dylib and compiled Assets.car AppIcon")
+    parser = argparse.ArgumentParser(description="Patch an iOS IPA with LiquidGramFramework and custom AppIcon")
     parser.add_argument("--ipa", required=True, type=Path, help="Input decrypted .ipa path")
     parser.add_argument("--dylib", required=True, type=Path, help="Compiled LiquidGram.dylib path")
     parser.add_argument("--out", required=True, type=Path, help="Output patched .ipa path")
