@@ -1,26 +1,4 @@
 #import <Foundation/Foundation.h>
-#import <Security/Security.h>
-
-#ifdef __cplusplus
-extern "C" {
-#endif
-
-// Exported C wrappers (exact byte-length matched to _SecItem* for zero-shift LC_DYLD_CHAINED_FIXUPS binding on iOS 27!)
-__attribute__((visibility("default")))
-OSStatus LG_SecIAdd(CFDictionaryRef attributes, CFTypeRef *result);
-
-__attribute__((visibility("default")))
-OSStatus LG_SecICopyMatching(CFDictionaryRef query, CFTypeRef *result);
-
-__attribute__((visibility("default")))
-OSStatus LG_SecIUpdate(CFDictionaryRef query, CFDictionaryRef attributesToUpdate);
-
-__attribute__((visibility("default")))
-OSStatus LG_SecIDelete(CFDictionaryRef query);
-
-#ifdef __cplusplus
-}
-#endif
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -31,7 +9,7 @@ NS_ASSUME_NONNULL_BEGIN
  *  1. Redirects nil `-[NSFileManager containerURLForSecurityApplicationGroupIdentifier:]`
  *     to a persistent writable directory inside the app's own Documents sandbox.
  *  2. Redirects unentitled `group.*` suite names in `-[NSUserDefaults initWithSuiteName:]`.
- *  (Keychain -34018 recovery is bound natively by dyld4 via LG_SecI* chained-fixups exports above.)
+ *  (Keychain -34018 recovery is bound natively by dyld4 via LG_SecI* chained-fixups exports in LGSideloadFix.m.)
  */
 + (void)install;
 

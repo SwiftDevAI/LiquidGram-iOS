@@ -1,4 +1,5 @@
 #import "LGSideloadFix.h"
+#import <Security/Security.h>
 #import <objc/runtime.h>
 
 #pragma mark - Exported Keychain -34018 (errSecMissingEntitlement) Wrappers (Zero vm_protect / iOS 27 SPTM Safe)
@@ -10,7 +11,12 @@ static CFDictionaryRef lg_copyDictStrippingAccessGroup(CFDictionaryRef dict) {
     return (__bridge_retained CFDictionaryRef)m;
 }
 
-__attribute__((visibility("default")))
+extern OSStatus LG_SecICopyMatching(CFDictionaryRef query, CFTypeRef *result);
+extern OSStatus LG_SecIAdd(CFDictionaryRef attributes, CFTypeRef *result);
+extern OSStatus LG_SecIUpdate(CFDictionaryRef query, CFDictionaryRef attributesToUpdate);
+extern OSStatus LG_SecIDelete(CFDictionaryRef query);
+
+__attribute__((visibility("default"), used))
 OSStatus LG_SecICopyMatching(CFDictionaryRef query, CFTypeRef *result) {
     OSStatus st = SecItemCopyMatching(query, result);
     if (st == errSecMissingEntitlement && query && CFDictionaryContainsKey(query, kSecAttrAccessGroup)) {
@@ -21,7 +27,7 @@ OSStatus LG_SecICopyMatching(CFDictionaryRef query, CFTypeRef *result) {
     return st;
 }
 
-__attribute__((visibility("default")))
+__attribute__((visibility("default"), used))
 OSStatus LG_SecIAdd(CFDictionaryRef attributes, CFTypeRef *result) {
     OSStatus st = SecItemAdd(attributes, result);
     if (st == errSecMissingEntitlement && attributes && CFDictionaryContainsKey(attributes, kSecAttrAccessGroup)) {
@@ -32,7 +38,7 @@ OSStatus LG_SecIAdd(CFDictionaryRef attributes, CFTypeRef *result) {
     return st;
 }
 
-__attribute__((visibility("default")))
+__attribute__((visibility("default"), used))
 OSStatus LG_SecIUpdate(CFDictionaryRef query, CFDictionaryRef attributesToUpdate) {
     OSStatus st = SecItemUpdate(query, attributesToUpdate);
     if (st == errSecMissingEntitlement &&
@@ -47,7 +53,7 @@ OSStatus LG_SecIUpdate(CFDictionaryRef query, CFDictionaryRef attributesToUpdate
     return st;
 }
 
-__attribute__((visibility("default")))
+__attribute__((visibility("default"), used))
 OSStatus LG_SecIDelete(CFDictionaryRef query) {
     OSStatus st = SecItemDelete(query);
     if (st == errSecMissingEntitlement && query && CFDictionaryContainsKey(query, kSecAttrAccessGroup)) {
