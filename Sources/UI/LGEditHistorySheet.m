@@ -1,4 +1,5 @@
 #import "LGEditHistorySheet.h"
+#import "LGSettingsViewController.h"
 #import "../Core/LGMessageVault.h"
 #import "../Core/LGConfig.h"
 #import "../Theme/LGLiquidGlassView.h"
@@ -16,30 +17,11 @@
 
 @implementation LGEditHistorySheet
 
-+ (nullable UIViewController *)topMostViewController {
-    UIWindow *keyWindow = nil;
-    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
-        if ([scene isKindOfClass:[UIWindowScene class]] && scene.activationState == UISceneActivationStateForegroundActive) {
-            for (UIWindow *w in ((UIWindowScene *)scene).windows) {
-                if (w.isKeyWindow) { keyWindow = w; break; }
-            }
-        }
-    }
-    UIViewController *top = keyWindow.rootViewController;
-    while (top.presentedViewController) {
-        top = top.presentedViewController;
-    }
-    return top;
-}
-
 + (void)presentForMessageId:(int32_t)messageId
                     peerKey:(NSString *)peerKey
                   channelId:(int64_t)channelId
                 currentText:(nullable NSString *)currentText
                      fromVC:(nullable UIViewController *)presenter {
-    UIViewController *host = presenter ?: [self topMostViewController];
-    if (!host) return;
-
     UIImpactFeedbackGenerator *gen = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
     [gen impactOccurred];
 
@@ -60,7 +42,11 @@
         }
     }
 
-    [host presentViewController:sheet animated:YES completion:nil];
+    if (presenter) {
+        [presenter presentViewController:sheet animated:YES completion:nil];
+    } else {
+        [LGSettingsViewController presentModalOverlayController:sheet];
+    }
 }
 
 - (void)viewDidLoad {
@@ -310,8 +296,15 @@
     }
 }
 
+- (void)viewDidDisappear:(BOOL)animated {
+    [super viewDidDisappear:animated];
+    [LGSettingsViewController cleanupOverlayWindowIfIdle];
+}
+
 - (void)closeTapped {
-    [self dismissViewControllerAnimated:YES completion:nil];
+    [self dismissViewControllerAnimated:YES completion:^{
+        [LGSettingsViewController cleanupOverlayWindowIfIdle];
+    }];
 }
 
 @end

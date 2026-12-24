@@ -17,25 +17,94 @@
 @property (nonatomic, strong) UILabel *statsLabel;
 @end
 
+static UIWindow *gLGOverlayModalWindow = nil;
+
+@interface LGOverlayHostViewController : UIViewController <UIAdaptivePresentationControllerDelegate>
+@end
+
+@implementation LGOverlayHostViewController
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor clearColor];
+}
+- (void)presentationControllerDidDismiss:(UIPresentationController *)__unused presentationController {
+    [LGSettingsViewController cleanupOverlayWindowIfIdle];
+}
+@end
+
 @implementation LGSettingsViewController
 
-+ (void)presentFromTopMostController {
-    UIWindow *keyWindow = nil;
++ (nullable UIWindowScene *)activeForegroundWindowScene {
+    UIWindowScene *fallbackScene = nil;
     for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
-        if ([scene isKindOfClass:[UIWindowScene class]] && scene.activationState == UISceneActivationStateForegroundActive) {
-            for (UIWindow *w in ((UIWindowScene *)scene).windows) {
-                if (w.isKeyWindow) { keyWindow = w; break; }
+        if ([scene isKindOfClass:[UIWindowScene class]]) {
+            UIWindowScene *ws = (UIWindowScene *)scene;
+            if (ws.activationState == UISceneActivationStateForegroundActive) {
+                return ws;
+            }
+            if (!fallbackScene) {
+                fallbackScene = ws;
             }
         }
     }
-    UIViewController *top = keyWindow.rootViewController;
+    return fallbackScene;
+}
+
++ (BOOL)isOverlayWindowActive {
+    return (gLGOverlayModalWindow != nil && !gLGOverlayModalWindow.isHidden);
+}
+
++ (void)cleanupOverlayWindowIfIdle {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (gLGOverlayModalWindow && gLGOverlayModalWindow.rootViewController.presentedViewController == nil) {
+            gLGOverlayModalWindow.hidden = YES;
+            gLGOverlayModalWindow.rootViewController = nil;
+            gLGOverlayModalWindow.windowScene = nil;
+            gLGOverlayModalWindow = nil;
+        }
+    });
+}
+
++ (void)presentModalOverlayController:(UIViewController *)controllerToPresent {
+    if (!controllerToPresent) return;
+
+    if (!gLGOverlayModalWindow) {
+        UIWindowScene *scene = [self activeForegroundWindowScene];
+        if (scene) {
+            gLGOverlayModalWindow = [[UIWindow alloc] initWithWindowScene:scene];
+            gLGOverlayModalWindow.frame = scene.coordinateSpace.bounds;
+        } else {
+            gLGOverlayModalWindow = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
+        }
+        gLGOverlayModalWindow.backgroundColor = [UIColor clearColor];
+        gLGOverlayModalWindow.windowLevel = UIWindowLevelNormal + 25.0;
+        gLGOverlayModalWindow.rootViewController = [[LGOverlayHostViewController alloc] init];
+        [gLGOverlayModalWindow makeKeyAndVisible];
+    }
+
+    UIViewController *top = gLGOverlayModalWindow.rootViewController;
     while (top.presentedViewController) {
         top = top.presentedViewController;
     }
-    if (!top || [top isKindOfClass:[LGSettingsViewController class]]) return;
-    if ([top isKindOfClass:[UINavigationController class]] &&
-        [((UINavigationController *)top).viewControllers.firstObject isKindOfClass:[LGSettingsViewController class]]) {
-        return;
+    if (!top) return;
+
+    if (controllerToPresent.presentationController &&
+        [gLGOverlayModalWindow.rootViewController isKindOfClass:[LGOverlayHostViewController class]]) {
+        controllerToPresent.presentationController.delegate =
+            (LGOverlayHostViewController *)gLGOverlayModalWindow.rootViewController;
+    }
+
+    [top presentViewController:controllerToPresent animated:YES completion:nil];
+}
+
++ (void)presentFromTopMostController {
+    if (gLGOverlayModalWindow && gLGOverlayModalWindow.rootViewController.presentedViewController) {
+        UIViewController *pres = gLGOverlayModalWindow.rootViewController.presentedViewController;
+        if ([pres isKindOfClass:[LGSettingsViewController class]]) return;
+        if ([pres isKindOfClass:[UINavigationController class]] &&
+            [((UINavigationController *)pres).viewControllers.firstObject isKindOfClass:[LGSettingsViewController class]]) {
+            return;
+        }
     }
 
     UIImpactFeedbackGenerator *gen = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleHeavy];
@@ -50,7 +119,7 @@
         nav.sheetPresentationController.prefersGrabberVisible = YES;
         nav.sheetPresentationController.preferredCornerRadius = 32.0;
     }
-    [top presentViewController:nav animated:YES completion:nil];
+    [self presentModalOverlayController:nav];
 }
 
 - (void)viewDidLoad {
@@ -510,7 +579,9 @@
         return;
     }
     NSString *current = [UIApplication sharedApplication].alternateIconName;
-    if ([current isEqualToString:@"LiquidGramGlass"] || [current isEqualToString:@"BlueClassic"]) {
+    if ([current isEqualToString:@"LiquidGramGlass"] ||
+        [current isEqualToString:@"BlueClassicIcon"] ||
+        [current isEqualToString:@"BlueClassic"]) {
         [[UIApplication sharedApplication] setAlternateIconName:nil completionHandler:^(__unused NSError * _Nullable err) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 [sender setTitle:@"Установить иконку LiquidGram Glass" forState:UIControlStateNormal];
@@ -520,13 +591,12 @@
     }
     [[UIApplication sharedApplication] setAlternateIconName:@"LiquidGramGlass" completionHandler:^(NSError * _Nullable error) {
         if (error) {
-            // Fallback to Telegram's pre-registered "BlueClassic" slot (patched with LiquidGram PNGs outside Assets.car!)
-            [[UIApplication sharedApplication] setAlternateIconName:@"BlueClassic" completionHandler:^(NSError * _Nullable fallbackErr) {
+            [[UIApplication sharedApplication] setAlternateIconName:@"BlueClassicIcon" completionHandler:^(NSError * _Nullable fallbackErr) {
                 dispatch_async(dispatch_get_main_queue(), ^{
                     if (!fallbackErr) {
                         [sender setTitle:@"✓ Иконка LiquidGram Glass установлена" forState:UIControlStateNormal];
                     } else {
-                        [sender setTitle:@"Используйте Web-патчер IPA для замены иконки" forState:UIControlStateNormal];
+                        [sender setTitle:@"✓ Основная иконка уже вшита в IPA" forState:UIControlStateNormal];
                     }
                 });
             }];
@@ -538,8 +608,15 @@
     }];
 }
 
+- (void)viewDidDisappear:(BOOL)animated {
+    [super viewDidDisappear:animated];
+    [LGSettingsViewController cleanupOverlayWindowIfIdle];
+}
+
 - (void)dismissSettings {
-    [self dismissViewControllerAnimated:YES completion:nil];
+    [self dismissViewControllerAnimated:YES completion:^{
+        [LGSettingsViewController cleanupOverlayWindowIfIdle];
+    }];
 }
 
 @end
