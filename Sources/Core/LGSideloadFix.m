@@ -11,6 +11,10 @@
 
 #pragma mark - Minimal arm64 Mach-O Symbol Rebinder (for Security.framework Keychain -34018 fix)
 
+#ifndef MH_DYLIB_IN_CACHE
+#define MH_DYLIB_IN_CACHE 0x80000000u
+#endif
+
 typedef struct {
     const char *name;
     void *replacement;
@@ -38,19 +42,6 @@ static void lg_rebind_section(intptr_t slide,
         count = max_avail;
     }
 
-    if (is_data_const) {
-        vm_address_t page_start = trunc_page((vm_address_t)indirect_symbol_bindings);
-        vm_address_t page_end = round_page((vm_address_t)indirect_symbol_bindings + (vm_size_t)section->size);
-        kern_return_t kr = vm_protect(mach_task_self(),
-                                      page_start,
-                                      (vm_size_t)(page_end - page_start),
-                                      false,
-                                      VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
-        if (kr != KERN_SUCCESS) {
-            return; // Safely skip read-only page if W^X policy disallows write
-        }
-    }
-
     for (size_t i = 0; i < count; i++) {
         uint32_t symtab_index = indirect_symbol_indices[i];
         if (symtab_index == INDIRECT_SYMBOL_ABS ||
@@ -66,7 +57,20 @@ static void lg_rebind_section(intptr_t slide,
 
         for (size_t j = 0; j < entry_count; j++) {
             if (strcmp(&symbol_name[1], entries[j].name) == 0) {
+                if (is_data_const) {
+                    // Only unprotect the single 16 KB page containing a matched SecItem* slot
+                    vm_address_t slot_page = trunc_page((vm_address_t)&indirect_symbol_bindings[i]);
+                    kern_return_t kr = vm_protect(mach_task_self(),
+                                                  slot_page,
+                                                  vm_page_size,
+                                                  false,
+                                                  VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
+                    if (kr != KERN_SUCCESS) {
+                        break;
+                    }
+                }
                 if (entries[j].replaced != NULL && *(entries[j].replaced) == NULL &&
+                    indirect_symbol_bindings[i] != NULL &&
                     indirect_symbol_bindings[i] != entries[j].replacement) {
                     *(entries[j].replaced) = indirect_symbol_bindings[i];
                 }
@@ -84,17 +88,19 @@ static size_t gKeychainEntryCount = 0;
 
 static void lg_rebind_image(const struct mach_header *mh, intptr_t slide) {
     if (!gKeychainEntries || !mh || mh->magic != MH_MAGIC_64) return;
+    // CRITICAL FOR iOS 16–26: Never touch Apple's arm64e split dyld shared cache (including /private/preboot Cryptexes)!
+    if ((mh->flags & MH_DYLIB_IN_CACHE) != 0) return;
+
     const struct mach_header_64 *header = (const struct mach_header_64 *)mh;
 
     Dl_info info;
-    if (dladdr(header, &info) != 0 && info.dli_fname != NULL) {
-        // Only patch the app binary and Telegram frameworks inside the bundle; skip system caches & ourselves
-        if (strncmp(info.dli_fname, "/System/", 8) == 0 ||
-            strncmp(info.dli_fname, "/usr/", 5) == 0 ||
-            strncmp(info.dli_fname, "/Developer/", 11) == 0 ||
-            strstr(info.dli_fname, "LiquidGram.dylib") != NULL) {
-            return;
-        }
+    if (dladdr(header, &info) == 0 || info.dli_fname == NULL) {
+        return;
+    }
+    // STRICT WHITELIST: Only inspect binaries physically inside Payload/<App>.app/, excluding LiquidGram itself
+    if (strstr(info.dli_fname, ".app/") == NULL ||
+        strstr(info.dli_fname, "LiquidGram") != NULL) {
+        return;
     }
 
     const struct segment_command_64 *linkedit_segment = NULL;
@@ -104,6 +110,7 @@ static void lg_rebind_image(const struct mach_header *mh, intptr_t slide) {
     uintptr_t cur = (uintptr_t)header + sizeof(struct mach_header_64);
     for (uint32_t i = 0; i < header->ncmds; i++) {
         const struct load_command *lc = (const struct load_command *)cur;
+        if (lc->cmdsize < sizeof(struct load_command)) return;
         if (lc->cmd == LC_SEGMENT_64) {
             const struct segment_command_64 *seg = (const struct segment_command_64 *)lc;
             if (strcmp(seg->segname, SEG_LINKEDIT) == 0) {
@@ -118,6 +125,17 @@ static void lg_rebind_image(const struct mach_header *mh, intptr_t slide) {
     }
 
     if (!linkedit_segment || !symtab_cmd || !dysymtab_cmd || dysymtab_cmd->nindirectsyms == 0) {
+        return;
+    }
+
+    uint64_t le_start = linkedit_segment->fileoff;
+    uint64_t le_end = linkedit_segment->fileoff + linkedit_segment->filesize;
+    if ((uint64_t)symtab_cmd->symoff < le_start ||
+        (uint64_t)symtab_cmd->symoff + (uint64_t)symtab_cmd->nsyms * sizeof(struct nlist_64) > le_end ||
+        (uint64_t)symtab_cmd->stroff < le_start ||
+        (uint64_t)symtab_cmd->stroff + (uint64_t)symtab_cmd->strsize > le_end ||
+        (uint64_t)dysymtab_cmd->indirectsymoff < le_start ||
+        (uint64_t)dysymtab_cmd->indirectsymoff + (uint64_t)dysymtab_cmd->nindirectsyms * sizeof(uint32_t) > le_end) {
         return;
     }
 
@@ -166,6 +184,7 @@ static CFDictionaryRef lg_copyDictStrippingAccessGroup(CFDictionaryRef dict) {
 }
 
 static OSStatus hook_SecItemCopyMatching(CFDictionaryRef query, CFTypeRef *result) {
+    if (!orig_SecItemCopyMatching) return errSecUnimplemented;
     OSStatus st = orig_SecItemCopyMatching(query, result);
     if (st == errSecMissingEntitlement && query && CFDictionaryContainsKey(query, kSecAttrAccessGroup)) {
         CFDictionaryRef clean = lg_copyDictStrippingAccessGroup(query);
@@ -176,6 +195,7 @@ static OSStatus hook_SecItemCopyMatching(CFDictionaryRef query, CFTypeRef *resul
 }
 
 static OSStatus hook_SecItemAdd(CFDictionaryRef attributes, CFTypeRef *result) {
+    if (!orig_SecItemAdd) return errSecUnimplemented;
     OSStatus st = orig_SecItemAdd(attributes, result);
     if (st == errSecMissingEntitlement && attributes && CFDictionaryContainsKey(attributes, kSecAttrAccessGroup)) {
         CFDictionaryRef clean = lg_copyDictStrippingAccessGroup(attributes);
@@ -186,6 +206,7 @@ static OSStatus hook_SecItemAdd(CFDictionaryRef attributes, CFTypeRef *result) {
 }
 
 static OSStatus hook_SecItemUpdate(CFDictionaryRef query, CFDictionaryRef attributesToUpdate) {
+    if (!orig_SecItemUpdate) return errSecUnimplemented;
     OSStatus st = orig_SecItemUpdate(query, attributesToUpdate);
     if (st == errSecMissingEntitlement &&
         ((query && CFDictionaryContainsKey(query, kSecAttrAccessGroup)) ||
@@ -200,6 +221,7 @@ static OSStatus hook_SecItemUpdate(CFDictionaryRef query, CFDictionaryRef attrib
 }
 
 static OSStatus hook_SecItemDelete(CFDictionaryRef query) {
+    if (!orig_SecItemDelete) return errSecUnimplemented;
     OSStatus st = orig_SecItemDelete(query);
     if (st == errSecMissingEntitlement && query && CFDictionaryContainsKey(query, kSecAttrAccessGroup)) {
         CFDictionaryRef clean = lg_copyDictStrippingAccessGroup(query);
@@ -212,6 +234,30 @@ static OSStatus hook_SecItemDelete(CFDictionaryRef query) {
 #pragma mark - App Group Container & NSUserDefaults Sideload Hooks
 
 static NSURL *(*orig_containerURLForGroup)(NSFileManager *, SEL, NSString *) = NULL;
+static NSMutableDictionary<NSString *, NSNumber *> *gGroupEntitlementCache = nil;
+
+static BOOL lg_isAppGroupEntitled(NSString *groupId) {
+    if (groupId.length == 0) return NO;
+    @synchronized (gGroupEntitlementCache) {
+        NSNumber *cached = gGroupEntitlementCache[groupId];
+        if (cached != nil) {
+            return cached.boolValue;
+        }
+    }
+    NSURL *realURL = orig_containerURLForGroup
+        ? orig_containerURLForGroup([NSFileManager defaultManager],
+                                    @selector(containerURLForSecurityApplicationGroupIdentifier:),
+                                    groupId)
+        : nil;
+    BOOL entitled = (realURL != nil);
+    @synchronized (gGroupEntitlementCache) {
+        if (!gGroupEntitlementCache) {
+            gGroupEntitlementCache = [NSMutableDictionary dictionary];
+        }
+        gGroupEntitlementCache[groupId] = @(entitled);
+    }
+    return entitled;
+}
 
 static NSURL *lg_fallbackSandboxGroupURL(NSString *groupIdentifier) {
     NSArray<NSURL *> *docs = [[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask];
@@ -233,24 +279,15 @@ static NSURL *hook_containerURLForGroup(NSFileManager *self, SEL _cmd, NSString 
     if (realURL != nil) {
         return realURL;
     }
-    // Sideloaded IPA lacks official App Group entitlement -> provide persistent sandbox container!
-    // This directly prevents Telegram-iOS AppDelegate.swift:690 "Error 2" early return / black screen!
     return lg_fallbackSandboxGroupURL(groupIdentifier);
 }
 
 static id (*orig_initWithSuiteName)(NSUserDefaults *, SEL, NSString *) = NULL;
 
 static id hook_initWithSuiteName(NSUserDefaults *self, SEL _cmd, NSString *suitename) {
-    if (suitename.length > 0 && [suitename hasPrefix:@"group."]) {
-        NSURL *realGroup = orig_containerURLForGroup
-            ? orig_containerURLForGroup([NSFileManager defaultManager],
-                                        @selector(containerURLForSecurityApplicationGroupIdentifier:),
-                                        suitename)
-            : nil;
-        if (realGroup == nil) {
-            NSString *remapped = [@"lg_sideload_" stringByAppendingString:suitename];
-            return orig_initWithSuiteName(self, _cmd, remapped);
-        }
+    if (suitename.length > 0 && [suitename hasPrefix:@"group."] && !lg_isAppGroupEntitled(suitename)) {
+        NSString *remapped = [@"lg_sideload_" stringByAppendingString:suitename];
+        return orig_initWithSuiteName ? orig_initWithSuiteName(self, _cmd, remapped) : nil;
     }
     return orig_initWithSuiteName ? orig_initWithSuiteName(self, _cmd, suitename) : nil;
 }

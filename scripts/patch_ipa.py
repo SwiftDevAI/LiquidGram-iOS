@@ -350,15 +350,59 @@ def patch_ipa(
 
         os.chmod(main_binary, 0o755)
 
-        # Copy LiquidGram.dylib into Payload/<App>.app/Frameworks/
+        orig_bundle_id = str(plist_data.get("CFBundleIdentifier", "ph.telegra.Telegraph"))
+        effective_bundle_id = custom_bundle_id if custom_bundle_id else orig_bundle_id
+
+        # Package LiquidGram as a standard Apple .framework bundle (Payload/<App>.app/Frameworks/LiquidGramFramework.framework)
+        # so Sideloadly, SideStore (AltSign), AltStore, Feather, and ESign always re-sign it with the user's Team ID!
         frameworks_dir = app_dir / "Frameworks"
         frameworks_dir.mkdir(parents=True, exist_ok=True)
-        dest_dylib = frameworks_dir / "LiquidGram.dylib"
-        shutil.copy2(dylib_file, dest_dylib)
-        os.chmod(dest_dylib, 0o755)
+        old_loose_dylib = frameworks_dir / "LiquidGram.dylib"
+        if old_loose_dylib.exists():
+            old_loose_dylib.unlink()
 
-        install_path = "@executable_path/Frameworks/LiquidGram.dylib"
-        run_if_exists(["install_name_tool", "-id", install_path, str(dest_dylib)])
+        lg_fw_dir = frameworks_dir / "LiquidGramFramework.framework"
+        if lg_fw_dir.exists():
+            shutil.rmtree(lg_fw_dir)
+        lg_fw_dir.mkdir(parents=True, exist_ok=True)
+
+        dest_fw_bin = lg_fw_dir / "LiquidGramFramework"
+        shutil.copy2(dylib_file, dest_fw_bin)
+        os.chmod(dest_fw_bin, 0o755)
+
+        fw_info_plist: dict = {
+            "CFBundleDevelopmentRegion": "en",
+            "CFBundleExecutable": "LiquidGramFramework",
+            "CFBundleIdentifier": f"{effective_bundle_id}.LiquidGram",
+            "CFBundleInfoDictionaryVersion": "6.0",
+            "CFBundleName": "LiquidGramFramework",
+            "CFBundlePackageType": "FMWK",
+            "CFBundleShortVersionString": str(plist_data.get("CFBundleShortVersionString", "1.0")),
+            "CFBundleSupportedPlatforms": ["iPhoneOS"],
+            "CFBundleVersion": str(plist_data.get("CFBundleVersion", "1")),
+            "MinimumOSVersion": str(plist_data.get("MinimumOSVersion", "15.0")),
+            "UIDeviceFamily": plist_data.get("UIDeviceFamily", [1, 2]),
+            "UIRequiredDeviceCapabilities": ["arm64"],
+        }
+        for dt_key in (
+            "BuildMachineOSBuild",
+            "DTCompiler",
+            "DTPlatformBuild",
+            "DTPlatformName",
+            "DTPlatformVersion",
+            "DTSDKBuild",
+            "DTSDKName",
+            "DTXcode",
+            "DTXcodeBuild",
+        ):
+            if dt_key in plist_data:
+                fw_info_plist[dt_key] = plist_data[dt_key]
+
+        with (lg_fw_dir / "Info.plist").open("wb") as fp:
+            plistlib.dump(fw_info_plist, fp)
+
+        install_path = "@executable_path/Frameworks/LiquidGramFramework.framework/LiquidGramFramework"
+        run_if_exists(["install_name_tool", "-id", install_path, str(dest_fw_bin)])
 
         # Strip existing signature before mutating Mach-O header on macOS
         run_if_exists(["codesign", "--remove-signature", str(main_binary)])
@@ -371,7 +415,7 @@ def patch_ipa(
             embed_app_icon(app_dir, plist_data, icon_file, extract_root, work_dir)
             print(f"[patch_ipa] Embedded custom iOS/iPadOS AppIcon from {icon_file}")
 
-        # Remove App Store device-thinning restrictions so Sideloadly can install on any iPhone/iPad
+        # Remove App Store device-thinning restrictions so Sideloadly / SideStore can install on any iPhone/iPad
         plist_data.pop("UISupportedDevices", None)
 
         # Update Info.plist metadata if requested
@@ -380,34 +424,52 @@ def patch_ipa(
             plist_data["CFBundleName"] = custom_name
         if custom_bundle_id:
             plist_data["CFBundleIdentifier"] = custom_bundle_id
+            # Keep sibling framework bundle IDs aligned with custom_bundle_id prefix for SideStore / AltStore
+            for sub_fw_plist_path in frameworks_dir.glob("*.framework/Info.plist"):
+                try:
+                    sub_pl = plistlib.loads(sub_fw_plist_path.read_bytes())
+                    sub_id = sub_pl.get("CFBundleIdentifier", "")
+                    if isinstance(sub_id, str) and sub_id.startswith(orig_bundle_id + "."):
+                        suffix = sub_id[len(orig_bundle_id) :]
+                        sub_pl["CFBundleIdentifier"] = custom_bundle_id + suffix
+                        sub_fw_plist_path.write_bytes(plistlib.dumps(sub_pl))
+                except Exception:
+                    pass
         plist_data["UISupportsDocumentBrowser"] = True
 
         with info_plist_path.open("wb") as fp:
             plistlib.dump(plist_data, fp)
 
-        # Clean Watch app & optionally PlugIns for hassle-free Sideloadly / AltStore / SideStore / Feather signing
+        # Clean Watch app & all App Extensions (PlugIns/, iOS 26 Extensions/WidgetRuntime.appex, AppClips/, XPCServices/)
+        # so SideStore, AltStore, and free-Apple-ID Sideloadly never fail with IXErrorDomain Mismatched bundle IDs!
         for watch_dir_name in ("Watch", "com.apple.WatchPlaceholder"):
             wdir = app_dir / watch_dir_name
             if wdir.exists():
                 shutil.rmtree(wdir)
 
         if not keep_extensions:
-            plugins_dir = app_dir / "PlugIns"
-            if plugins_dir.exists():
-                shutil.rmtree(plugins_dir)
+            for ext_dir_name in ("PlugIns", "Extensions", "AppClips", "XPCServices"):
+                edir = app_dir / ext_dir_name
+                if edir.exists():
+                    shutil.rmtree(edir)
+            for stray_ext in list(app_dir.rglob("*.appex")) + list(app_dir.rglob("*.appexpt")):
+                if stray_ext.is_dir():
+                    shutil.rmtree(stray_ext)
+                elif stray_ext.exists():
+                    stray_ext.unlink()
 
-        # Remove embedded.mobileprovision & old _CodeSignature so Sideloadly signs cleanly
+        # Remove embedded.mobileprovision & old _CodeSignature so Sideloadly / SideStore sign cleanly
         mobileprov = app_dir / "embedded.mobileprovision"
         if mobileprov.exists() and not keep_extensions:
             mobileprov.unlink()
 
-        code_sig_dir = app_dir / "_CodeSignature"
-        if code_sig_dir.exists():
-            shutil.rmtree(code_sig_dir)
+        for sig_dir in list(app_dir.rglob("_CodeSignature")):
+            if sig_dir.is_dir():
+                shutil.rmtree(sig_dir)
 
-        # Ad-hoc sign on macOS runners so TrollStore / LiveContainer / Sideloadly work immediately
+        # Ad-hoc sign on macOS runners so TrollStore / LiveContainer / Sideloadly / SideStore work immediately
         if shutil.which("ldid"):
-            run_if_exists(["ldid", "-S", str(dest_dylib)])
+            run_if_exists(["ldid", "-S", str(dest_fw_bin)])
             run_if_exists(["ldid", "-S", str(main_binary)])
         elif shutil.which("codesign"):
             for fw in sorted(frameworks_dir.iterdir()):

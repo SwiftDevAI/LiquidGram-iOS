@@ -100,10 +100,12 @@ def main() -> int:
         assert cmd2 == LC_LOAD_DYLIB
         assert target_lc.encode() in raw[32 + 152 : 32 + 152 + csize2]
 
-        # 2. Full end-to-end IPA patcher pipeline test
+        # 2. Full end-to-end IPA patcher pipeline test (including iOS 26 Extensions/WidgetRuntime.appex)
         app_dir = tdir / "stage" / "Payload" / "Telegram.app"
         (app_dir / "Watch").mkdir(parents=True)
         (app_dir / "PlugIns" / "Share.appex").mkdir(parents=True)
+        (app_dir / "Extensions" / "WidgetRuntime.appex").mkdir(parents=True)
+        (app_dir / "Extensions" / "Telegram.appexpt").write_bytes(b"stub")
         (app_dir / "Telegram").write_bytes(build_synthetic_arm64_macho())
         with (app_dir / "Info.plist").open("wb") as fp:
             plistlib.dump(
@@ -138,7 +140,11 @@ def main() -> int:
         assert out_ipa.is_file()
         with zipfile.ZipFile(out_ipa, "r") as zf:
             names = set(zf.namelist())
-            assert "Payload/Telegram.app/Frameworks/LiquidGram.dylib" in names
+            assert "Payload/Telegram.app/Frameworks/LiquidGramFramework.framework/LiquidGramFramework" in names
+            assert "Payload/Telegram.app/Frameworks/LiquidGramFramework.framework/Info.plist" in names
+            fw_pl = plistlib.loads(zf.read("Payload/Telegram.app/Frameworks/LiquidGramFramework.framework/Info.plist"))
+            assert fw_pl["CFBundlePackageType"] == "FMWK"
+            assert fw_pl["CFBundleIdentifier"] == "ph.telegra.LiquidGram.LiquidGram"
             assert "Payload/Telegram.app/LGAppIcon60x60@3x.png" in names
             assert "Payload/Telegram.app/LGAppIcon76x76@2x~ipad.png" in names
             assert "Payload/Telegram.app/BlueClassicIcon@3x.png" in names
@@ -147,6 +153,8 @@ def main() -> int:
             assert "iTunesArtwork" in names
             assert not any("Watch" in n for n in names)
             assert not any("PlugIns" in n for n in names)
+            assert not any("Extensions" in n for n in names)
+            assert not any(".appex" in n for n in names)
             patched_plist = plistlib.loads(zf.read("Payload/Telegram.app/Info.plist"))
             assert patched_plist["CFBundleDisplayName"] == "LiquidGram"
             assert patched_plist["CFBundleIdentifier"] == "ph.telegra.LiquidGram"
