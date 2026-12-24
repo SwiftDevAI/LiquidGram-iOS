@@ -1,18 +1,16 @@
 #import <Foundation/Foundation.h>
 #import <Security/Security.h>
 
-NS_ASSUME_NONNULL_BEGIN
-
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 // Exported C wrappers (exact byte-length matched to _SecItem* for zero-shift LC_DYLD_CHAINED_FIXUPS binding on iOS 27!)
 __attribute__((visibility("default")))
-OSStatus LG_SecIAdd(CFDictionaryRef attributes, CFTypeRef * _Nullable result);
+OSStatus LG_SecIAdd(CFDictionaryRef attributes, CFTypeRef *result);
 
 __attribute__((visibility("default")))
-OSStatus LG_SecICopyMatching(CFDictionaryRef query, CFTypeRef * _Nullable result);
+OSStatus LG_SecICopyMatching(CFDictionaryRef query, CFTypeRef *result);
 
 __attribute__((visibility("default")))
 OSStatus LG_SecIUpdate(CFDictionaryRef query, CFDictionaryRef attributesToUpdate);
@@ -23,6 +21,8 @@ OSStatus LG_SecIDelete(CFDictionaryRef query);
 #ifdef __cplusplus
 }
 #endif
+
+NS_ASSUME_NONNULL_BEGIN
 
 @interface LGSideloadFix : NSObject
 
