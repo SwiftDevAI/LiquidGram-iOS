@@ -24,7 +24,16 @@ NS_ASSUME_NONNULL_BEGIN
  * Inspects ChatMessageBackground.type via Swift Mirror:
  * returns 1 for outgoing, 0 for incoming, -1 if unknown.
  */
-+ (NSInteger)detectBubbleDirectionFromBackgroundNode:(id)bgNode;
++ (NSInteger)detectBubbleDirectionFromBackgroundNode:(nullable id)bgNode;
+
+/**
+ * Inspects ChatMessageBackground.type (incoming/outgoing + Top/Bottom/Both merge type):
+ * returns -1 if unknown, else bitmask:
+ *   bit 0 (1) = isOutgoing
+ *   bit  1 (2) = mergedTop (adjacent grouped bubble above)
+ *   bit 2 (4) = mergedBottom (adjacent grouped bubble below)
+ */
++ (NSInteger)extractBubbleMaskFromBackgroundNode:(nullable id)bgNode;
 
 @end
 

@@ -13,20 +13,45 @@ DIST_DIR="$ROOT_DIR/dist"
 rm -rf "$OBJ_DIR"
 mkdir -p "$OBJ_DIR" "$DIST_DIR"
 
-echo "==> [1/4] Compiling Swift Mirror Bridge (arm64, iOS 15.0+)..."
+echo "==> [1a/4] Compiling ExpressiveUI Material 3 Expressive Swift Module (arm64, iOS 16.0+)..."
+EXPRESSIVE_UI_SOURCES=()
+while IFS= read -r f; do
+  EXPRESSIVE_UI_SOURCES+=("$f")
+done < <(find Vendor/ExpressiveUI/Sources/ExpressiveUI -name "*.swift" | sort)
+
 xcrun --sdk iphoneos swiftc \
-  -target arm64-apple-ios15.0 \
+  -target arm64-apple-ios16.0 \
   -sdk "$SDK_PATH" \
   -O \
+  -whole-module-optimization \
   -parse-as-library \
-  -c Sources/Hooks/LGSwiftBridge.swift \
-  -o "$OBJ_DIR/LGSwiftBridge.o"
+  -module-name ExpressiveUI \
+  -emit-module \
+  -emit-module-path "$OBJ_DIR/ExpressiveUI.swiftmodule" \
+  -emit-object \
+  -o "$OBJ_DIR/ExpressiveUI.o" \
+  "${EXPRESSIVE_UI_SOURCES[@]}"
 
-echo "==> [2/4] Compiling C & Objective-C Tweak Sources (arm64)..."
+echo "==> [1b/4] Compiling LiquidGramSwift (Mirror Bridge + ExpressiveUI Studio & Edit Sheet)..."
+xcrun --sdk iphoneos swiftc \
+  -target arm64-apple-ios16.0 \
+  -sdk "$SDK_PATH" \
+  -O \
+  -whole-module-optimization \
+  -parse-as-library \
+  -module-name LiquidGramSwift \
+  -I "$OBJ_DIR" \
+  -import-objc-header Sources/UI/LGExpressiveBridgeHeader.h \
+  -c \
+  Sources/Hooks/LGSwiftBridge.swift \
+  Sources/UI/LGExpressiveStudio.swift \
+  -o "$OBJ_DIR/LiquidGramSwift.o"
+
+echo "==> [2/4] Compiling C & Objective-C Tweak Sources (arm64, iOS 16.0+)..."
 xcrun --sdk iphoneos clang \
   -arch arm64 \
   -isysroot "$SDK_PATH" \
-  -miphoneos-version-min=15.0 \
+  -miphoneos-version-min=16.0 \
   -O2 -Wall -Wextra -Werror \
   -ISources \
   -c Sources/Core/LGTLCore.c \
@@ -50,7 +75,7 @@ for src in "${OBJC_SOURCES[@]}"; do
   xcrun --sdk iphoneos clang \
     -arch arm64 \
     -isysroot "$SDK_PATH" \
-    -miphoneos-version-min=15.0 \
+    -miphoneos-version-min=16.0 \
     -fobjc-arc \
     -O2 -Wall -Wextra -Werror -Wno-deprecated-declarations \
     -ISources \
@@ -63,13 +88,14 @@ xcrun --sdk iphoneos clang \
   -dynamiclib \
   -arch arm64 \
   -isysroot "$SDK_PATH" \
-  -miphoneos-version-min=15.0 \
+  -miphoneos-version-min=16.0 \
   -install_name "@executable_path/Frameworks/LiquidGram.dylib" \
   -L"$SDK_SWIFT_LIB" \
   -L"$TOOLCHAIN_SWIFT_LIB" \
   -Wl,-rpath,/usr/lib/swift \
   -Wl,-rpath,@executable_path/Frameworks \
   -framework UIKit \
+  -framework SwiftUI \
   -framework Foundation \
   -framework Security \
   -framework QuartzCore \

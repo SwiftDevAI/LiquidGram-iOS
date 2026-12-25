@@ -14,6 +14,7 @@
 #import "../UI/LGBubbleStatusBadgeView.h"
 #import "../UI/LGEditHistorySheet.h"
 #import "../UI/LGSettingsViewController.h"
+#import "../UI/LGExpressiveHostingFactory.h"
 
 static const void *kLGGlassOverlayKey    = &kLGGlassOverlayKey;
 static const void *kLGGlassStateStampKey = &kLGGlassStateStampKey;
@@ -123,7 +124,7 @@ static void lg_installMTProtoHooks(BOOL allowClassScan) {
     }
 }
 
-#pragma mark - 2. Passthrough Launch Toast Window & Badge Tap Router (Bypasses Telegram NativeWindow.hitTest)
+#pragma mark - 2. Passthrough M3 Expressive Launch Snackbar Window & Badge Tap Router
 
 @interface LGPassthroughToastWindow : UIWindow
 @property (nonatomic, weak, nullable) UIView *toastView;
@@ -135,7 +136,8 @@ static void lg_installMTProtoHooks(BOOL allowClassScan) {
     if (tv && !tv.isHidden && tv.alpha > 0.1) {
         CGPoint pt = [self convertPoint:point toView:tv];
         if ([tv pointInside:pt withEvent:event]) {
-            return tv;
+            UIView *deep = [tv hitTest:pt withEvent:event];
+            return deep ?: tv;
         }
     }
     return nil; // 100% passthrough to Telegram's NativeWindow underneath
@@ -147,6 +149,7 @@ static LGPassthroughToastWindow *gToastWindow = nil;
 @interface LGInteractionCoordinator : NSObject
 + (instancetype)shared;
 + (void)handleBadgeTap:(LGBubbleStatusBadgeView *)badge;
+- (void)dismissToastWindow;
 - (void)handleToastTap;
 - (void)showLaunchToastOnce;
 @end
@@ -169,6 +172,23 @@ static LGPassthroughToastWindow *gToastWindow = nil;
                                   channelId:badge.channelId
                                 currentText:cachedText
                                      fromVC:nil];
+}
+
+- (void)dismissToastWindow {
+    LGPassthroughToastWindow *win = gToastWindow;
+    if (!win) return;
+    UIView *tv = win.toastView;
+    [UIView animateWithDuration:0.22 animations:^{
+        tv.alpha = 0.0;
+        tv.transform = CGAffineTransformMakeTranslation(0, 16);
+    } completion:^(__unused BOOL done) {
+        [tv removeFromSuperview];
+        if (gToastWindow == win) {
+            gToastWindow.hidden = YES;
+            gToastWindow.windowScene = nil;
+            gToastWindow = nil;
+        }
+    }];
 }
 
 - (void)handleToastTap {
@@ -208,51 +228,37 @@ static LGPassthroughToastWindow *gToastWindow = nil;
     win.hidden = NO;
     gToastWindow = win;
 
-    LGLiquidGlassView *toast = [[LGLiquidGlassView alloc] initWithRole:LGSurfaceRoleHybridPill cornerRadius:22.0];
-    toast.translatesAutoresizingMaskIntoConstraints = NO;
-    toast.alpha = 0.0;
-    toast.transform = CGAffineTransformMakeTranslation(0, -30);
-    win.toastView = toast;
+    __weak typeof(self) weakSelf = self;
+    UIView *snackbar = [LGExpressiveHostingFactory
+        makeLaunchSnackbarViewWithOnOpenStudio:^{
+            [weakSelf handleToastTap];
+        }
+        onDismiss:^{
+            [weakSelf dismissToastWindow];
+        }
+    ];
+    snackbar.translatesAutoresizingMaskIntoConstraints = NO;
+    snackbar.alpha = 0.0;
+    snackbar.transform = CGAffineTransformMakeTranslation(0, 24);
+    win.toastView = snackbar;
 
-    UILabel *lbl = [[UILabel alloc] init];
-    lbl.text = @"✨ LiquidGram Studio · Нажми сюда или зажми «Настройки»";
-    lbl.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightBold];
-    lbl.textColor = [UIColor labelColor];
-    lbl.textAlignment = NSTextAlignmentCenter;
-    lbl.translatesAutoresizingMaskIntoConstraints = NO;
-    [toast.contentView addSubview:lbl];
-
-    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleToastTap)];
-    [toast addGestureRecognizer:tap];
-
-    [rootVC.view addSubview:toast];
+    [rootVC.view addSubview:snackbar];
 
     [NSLayoutConstraint activateConstraints:@[
-        [toast.topAnchor constraintEqualToAnchor:rootVC.view.safeAreaLayoutGuide.topAnchor constant:8.0],
-        [toast.centerXAnchor constraintEqualToAnchor:rootVC.view.centerXAnchor],
-        [toast.heightAnchor constraintEqualToConstant:44.0],
-        [toast.widthAnchor constraintLessThanOrEqualToAnchor:rootVC.view.widthAnchor constant:-24.0],
-
-        [lbl.leadingAnchor constraintEqualToAnchor:toast.contentView.leadingAnchor constant:16.0],
-        [lbl.trailingAnchor constraintEqualToAnchor:toast.contentView.trailingAnchor constant:-16.0],
-        [lbl.centerYAnchor constraintEqualToAnchor:toast.contentView.centerYAnchor]
+        [snackbar.bottomAnchor constraintEqualToAnchor:rootVC.view.safeAreaLayoutGuide.bottomAnchor constant:-64.0],
+        [snackbar.centerXAnchor constraintEqualToAnchor:rootVC.view.centerXAnchor],
+        [snackbar.widthAnchor constraintLessThanOrEqualToAnchor:rootVC.view.widthAnchor constant:-8.0]
     ]];
 
-    [UIView animateWithDuration:0.38 delay:0.10 usingSpringWithDamping:0.78 initialSpringVelocity:0.6 options:0 animations:^{
-        toast.alpha = 1.0;
-        toast.transform = CGAffineTransformIdentity;
+    [UIView animateWithDuration:0.34 delay:0.15 usingSpringWithDamping:0.80 initialSpringVelocity:0.6 options:0 animations:^{
+        snackbar.alpha = 1.0;
+        snackbar.transform = CGAffineTransformIdentity;
     } completion:^(__unused BOOL finished) {
-        [UIView animateWithDuration:0.32 delay:5.0 options:UIViewAnimationOptionCurveEaseIn animations:^{
-            toast.alpha = 0.0;
-            toast.transform = CGAffineTransformMakeTranslation(0, -24);
-        } completion:^(__unused BOOL done) {
-            [toast removeFromSuperview];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             if (gToastWindow == win) {
-                gToastWindow.hidden = YES;
-                gToastWindow.windowScene = nil;
-                gToastWindow = nil;
+                [weakSelf dismissToastWindow];
             }
-        }];
+        });
     }];
 }
 
@@ -335,9 +341,12 @@ static void lg_styleChatBubbleBackgroundNode(id bgNode, UIView *bgView) {
     }
 
     LGConfig *cfg = [LGConfig shared];
-    NSInteger dir = [LGSwiftBridge detectBubbleDirectionFromBackgroundNode:bgNode];
-    BOOL isOutgoing = (dir == 1) ||
-                      (dir == -1 && bgView.superview && CGRectGetMidX(bgView.frame) > CGRectGetMidX(bgView.superview.bounds));
+    NSInteger mask = [LGSwiftBridge extractBubbleMaskFromBackgroundNode:bgNode];
+    BOOL isOutgoing = (mask >= 0)
+        ? ((mask & 1) != 0)
+        : (bgView.superview && CGRectGetMidX(bgView.frame) > CGRectGetMidX(bgView.superview.bounds));
+    BOOL mergedTop = (mask >= 0) && ((mask & 2) != 0);
+    BOOL mergedBottom = (mask >= 0) && ((mask & 4) != 0);
 
     LGSurfaceRole role = isOutgoing ? LGSurfaceRoleMaterialTonal : LGSurfaceRoleLiquidChrome;
     if (cfg.visualMode == LGVisualModeLiquidGlassFocus) {
@@ -353,7 +362,7 @@ static void lg_styleChatBubbleBackgroundNode(id bgNode, UIView *bgView) {
         [bgView addSubview:glass];
     }
 
-    // Hide Telegram's opaque solid/gradient bubble imageView & outlineImageNode underneath UIGlassEffect
+    // Hide Telegram's opaque solid/gradient bubble imageView & outlineImageNode underneath
     for (UIView *sub in bgView.subviews) {
         if (sub != glass) {
             sub.hidden = YES;
@@ -372,23 +381,42 @@ static void lg_styleChatBubbleBackgroundNode(id bgNode, UIView *bgView) {
     }
     [bgView bringSubviewToFront:glass];
 
-    NSString *stamp = [NSString stringWithFormat:@"%llu_%ld_%d_%.1f_%.1f_%.1f",
+    NSString *stamp = [NSString stringWithFormat:@"%llu_%ld_%ld_%d_%.1f_%.1f_%ld",
                        (unsigned long long)gConfigGeneration,
                        (long)role,
+                       (long)mask,
                        (int)isOutgoing,
                        targetFrame.size.width,
                        targetFrame.size.height,
-                       (double)bgView.traitCollection.userInterfaceStyle];
+                       (long)bgView.traitCollection.userInterfaceStyle];
     NSString *prevStamp = objc_getAssociatedObject(bgView, kLGGlassStateStampKey);
     if (![stamp isEqualToString:prevStamp]) {
         objc_setAssociatedObject(bgView, kLGGlassStateStampKey, stamp, OBJC_ASSOCIATION_COPY_NONATOMIC);
         LGMaterialYouPalette *palette = [LGMaterialYouPalette currentPaletteForTraitCollection:bgView.traitCollection];
         glass.role = role;
-        glass.cornerRadius = cfg.bubbleCornerRadius;
+
+        CGFloat R = cfg.bubbleCornerRadius;
+        if (cfg.expressiveAsymmetricCorners) {
+            CGFloat r = 6.0;
+            if (isOutgoing) {
+                CGFloat tr = mergedTop ? r : R;
+                CGFloat br = mergedBottom ? r : (mergedTop ? R : r);
+                [glass setCornerRadiiTopLeft:R topRight:tr bottomRight:br bottomLeft:R];
+            } else {
+                CGFloat tl = mergedTop ? r : R;
+                CGFloat bl = mergedBottom ? r : (mergedTop ? R : r);
+                [glass setCornerRadiiTopLeft:tl topRight:R bottomRight:R bottomLeft:bl];
+            }
+        } else {
+            glass.cornerRadius = R;
+        }
+
         if (role == LGSurfaceRoleMaterialTonal) {
-            glass.customTonalFill = isOutgoing ? palette.primary : palette.secondaryContainer;
+            glass.customTonalFill = isOutgoing ? palette.outgoingBubbleFill : palette.incomingBubbleFill;
+            glass.customOutlineColor = [palette.outlineVariant colorWithAlphaComponent:(palette.isDark ? 0.35 : 0.45)];
         } else {
             glass.customTonalFill = nil;
+            glass.customOutlineColor = nil;
         }
         [glass refreshAppearance];
     }

@@ -130,7 +130,8 @@ public final class LGSwiftBridge: NSObject {
     }
 
     @objc(detectBubbleDirectionFromBackgroundNode:)
-    public static func detectBubbleDirection(fromBackgroundNode bgNode: AnyObject) -> Int {
+    public static func detectBubbleDirection(fromBackgroundNode bgNode: AnyObject?) -> Int {
+        guard let bgNode = bgNode else { return -1 }
         if let typeVal = findChild(named: "type", in: bgNode) {
             let desc = String(describing: typeVal)
             if desc.contains("outgoing") {
@@ -140,5 +141,27 @@ public final class LGSwiftBridge: NSObject {
             }
         }
         return -1
+    }
+
+    @objc(extractBubbleMaskFromBackgroundNode:)
+    public static func extractBubbleMask(fromBackgroundNode bgNode: AnyObject?) -> Int {
+        guard let bgNode = bgNode, let typeVal = findChild(named: "type", in: bgNode) else {
+            return -1
+        }
+        let desc = String(describing: typeVal)
+        let isOutgoing: Bool
+        if desc.contains("outgoing") {
+            isOutgoing = true
+        } else if desc.contains("incoming") {
+            isOutgoing = false
+        } else {
+            return -1
+        }
+        let mergedTop = desc.contains("Top") || desc.contains("Both")
+        let mergedBottom = desc.contains("Bottom") || desc.contains("Both")
+        var mask = isOutgoing ? 1 : 0
+        if mergedTop { mask |= 2 }
+        if mergedBottom { mask |= 4 }
+        return mask
     }
 }

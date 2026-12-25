@@ -3,27 +3,29 @@
 NS_ASSUME_NONNULL_BEGIN
 
 typedef NS_ENUM(NSInteger, LGSurfaceRole) {
-    LGSurfaceRoleLiquidChrome  = 0, // Crystal-clear iOS 26 UIGlassEffect(.clear) optical refraction lens
-    LGSurfaceRoleMaterialTonal = 1, // Monet-infused iOS 26 UIGlassEffect combining Material You tint + curved lensing
-    LGSurfaceRoleHybridPill    = 2  // Interactive _UIFlexInteraction UIGlassEffect capsule (Badges, Pills, Buttons)
+    LGSurfaceRoleLiquidChrome  = 0, // Crystal-clear iOS 26/27 UIGlassEffect(.clear) optical refraction lens
+    LGSurfaceRoleMaterialTonal = 1, // Genuine Material 3 Expressive opaque tonal container (primaryContainer / surfaceContainerHigh)
+    LGSurfaceRoleHybridPill    = 2  // Expressive pill / chip container
 };
 
 @interface LGLiquidGlassView : UIView
 
 @property (nonatomic, assign) LGSurfaceRole role;
 @property (nonatomic, assign) CGFloat cornerRadius;
-@property (nonatomic, assign) BOOL allowsInteractiveFlex; // Enables iOS 26 _UIFlexInteraction physical fluid press
+@property (nonatomic, assign) BOOL allowsInteractiveFlex;
 @property (nonatomic, strong, nullable) UIColor *customTonalFill;
+@property (nonatomic, strong, nullable) UIColor *customOutlineColor;
 @property (nonatomic, strong, readonly) UIView *contentView;
 
 - (instancetype)initWithRole:(LGSurfaceRole)role cornerRadius:(CGFloat)cornerRadius;
 - (instancetype)initWithRole:(LGSurfaceRole)role cornerRadius:(CGFloat)cornerRadius interactive:(BOOL)interactive;
-- (void)refreshAppearance;
 
 /**
- * Wraps child LGLiquidGlassViews inside an iOS 26 UIGlassContainerEffect view
- * so neighboring glass elements merge fluidly via SDF metaball blending.
+ * Applies Google Messages Material 3 Expressive per-corner radii (e.g. 24pt outer / 6pt grouped inner & directional tail).
  */
+- (void)setCornerRadiiTopLeft:(CGFloat)tl topRight:(CGFloat)tr bottomRight:(CGFloat)br bottomLeft:(CGFloat)bl;
+- (void)refreshAppearance;
+
 + (UIView *)glassFluidContainerWithSpacing:(CGFloat)spacing;
 
 @end

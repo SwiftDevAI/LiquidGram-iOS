@@ -1,5 +1,101 @@
 #import "LGMaterialYouPalette.h"
 #import "../Core/LGConfig.h"
+#include <math.h>
+#include <stdbool.h>
+
+#pragma mark - Perceptual OkLab / OkLCh Tonal Solver (Material 3 HCT-equivalent CIE L* Tones 0..100)
+
+static inline double lg_srgb_to_linear(double c) {
+    return (c <= 0.04045) ? (c / 12.92) : pow((c + 0.055) / 1.055, 2.4);
+}
+
+static inline double lg_linear_to_srgb(double c) {
+    if (c <= 0.0) return 0.0;
+    if (c >= 1.0) return 1.0;
+    return (c <= 0.0031308) ? (12.92 * c) : (1.055 * pow(c, 1.0 / 2.4) - 0.055);
+}
+
+static void lg_rgb_to_oklch(double r, double g, double b, double *outL, double *outC, double *outH) {
+    double lr = lg_srgb_to_linear(r);
+    double lg = lg_srgb_to_linear(g);
+    double lb = lg_srgb_to_linear(b);
+
+    double l = 0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb;
+    double m = 0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb;
+    double s = 0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb;
+
+    double l_ = cbrt(fmax(0.0, l));
+    double m_ = cbrt(fmax(0.0, m));
+    double s_ = cbrt(fmax(0.0, s));
+
+    double L = 0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_;
+    double okA = 1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_;
+    double okB = 0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_;
+
+    *outL = L;
+    *outC = hypot(okA, okB);
+    *outH = atan2(okB, okA);
+}
+
+static bool lg_oklch_to_linear_rgb(double L, double C, double H, double *outLR, double *outLG, double *outLB) {
+    double a = C * cos(H);
+    double b = C * sin(H);
+
+    double l_ = L + 0.3963377774 * a + 0.2158037573 * b;
+    double m_ = L - 0.1055613458 * a - 0.0638541728 * b;
+    double s_ = L - 0.0894841775 * a - 1.2914855480 * b;
+
+    double l = l_ * l_ * l_;
+    double m = m_ * m_ * m_;
+    double s = s_ * s_ * s_;
+
+    double lr = +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
+    double lg = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
+    double lb = -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s;
+
+    *outLR = lr;
+    *outLG = lg;
+    *outLB = lb;
+    const double eps = 0.0005;
+    return (lr >= -eps && lr <= 1.0 + eps &&
+            lg >= -eps && lg <= 1.0 + eps &&
+            lb >= -eps && lb <= 1.0 + eps);
+}
+
+/**
+ * Solves for an sRGB UIColor at Material 3 perceptual Tone `tone` (0..100 CIE L*),
+ * OkLCh chroma `targetChroma` (0..0.32), and hue angle `hueRad` (radians),
+ * binary-searching gamut boundaries so perceptual lightness never shifts!
+ */
+static UIColor *lg_m3ToneColor(double hueRad, double targetChroma, double tone, double alpha) {
+    if (tone <= 0.0) return [UIColor colorWithWhite:0.0 alpha:(CGFloat)alpha];
+    if (tone >= 100.0) return [UIColor colorWithWhite:1.0 alpha:(CGFloat)alpha];
+
+    // CIE L* [0..100] -> D65 relative luminance Y -> OkLab perceptual L
+    double Y = (tone > 8.0) ? pow((tone + 16.0) / 116.0, 3.0) : (tone / 903.2962962);
+    double L = cbrt(fmin(fmax(Y, 0.0), 1.0));
+
+    double lr = 0, lg = 0, lb = 0;
+    double c = fmax(0.0, targetChroma);
+    if (!lg_oklch_to_linear_rgb(L, c, hueRad, &lr, &lg, &lb)) {
+        double lo = 0.0, hi = c;
+        for (int iter = 0; iter < 14; iter++) {
+            double mid = 0.5 * (lo + hi);
+            double tr, tg, tb;
+            if (lg_oklch_to_linear_rgb(L, mid, hueRad, &tr, &tg, &tb)) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        lg_oklch_to_linear_rgb(L, lo, hueRad, &lr, &lg, &lb);
+    }
+
+    return [UIColor colorWithRed:(CGFloat)lg_linear_to_srgb(lr)
+                           green:(CGFloat)lg_linear_to_srgb(lg)
+                            blue:(CGFloat)lg_linear_to_srgb(lb)
+                           alpha:(CGFloat)alpha];
+}
 
 @implementation LGMaterialYouPalette
 
@@ -16,80 +112,123 @@
                      chromaBoost:cfg.materialChromaBoost];
 }
 
-+ (UIColor *)hsbTone:(CGFloat)hue sat:(CGFloat)sat bri:(CGFloat)bri alpha:(CGFloat)alpha {
-    CGFloat clampedH = fmod(hue + 1.0, 1.0);
-    CGFloat clampedS = fmin(fmax(sat, 0.0), 1.0);
-    CGFloat clampedB = fmin(fmax(bri, 0.0), 1.0);
-    return [UIColor colorWithHue:clampedH saturation:clampedS brightness:clampedB alpha:alpha];
-}
-
 + (instancetype)paletteWithSeed:(UIColor *)seed isDark:(BOOL)isDark chromaBoost:(CGFloat)chromaBoost {
     LGMaterialYouPalette *p = [[LGMaterialYouPalette alloc] init];
     p->_seedColor = seed;
     p->_isDark = isDark;
 
-    CGFloat h = 0.62, s = 0.65, b = 0.90, a = 1.0;
-    if (![seed getHue:&h saturation:&s brightness:&b alpha:&a]) {
-        CGFloat white = 0.5;
-        [seed getWhite:&white alpha:&a];
-        s = 0.15;
+    CGFloat sr = 0.404, sg = 0.314, sb = 0.643, sa = 1.0;
+    if (![seed getRed:&sr green:&sg blue:&sb alpha:&sa]) {
+        CGFloat w = 0.5;
+        if ([seed getWhite:&w alpha:&sa]) {
+            sr = sg = sb = w;
+        }
     }
 
-    CGFloat sat = fmin(fmax(s * chromaBoost, 0.25), 0.95);
-    CGFloat secHue = fmod(h + 0.045, 1.0);
-    CGFloat terHue = fmod(h + 0.14, 1.0);
+    double seedL = 0.5, seedC = 0.14, seedH = -1.7;
+    lg_rgb_to_oklch((double)sr, (double)sg, (double)sb, &seedL, &seedC, &seedH);
+
+    // Expressive M3 Tonal Palettes:
+    // Primary: full boosted chroma (minimum 0.13 in OkLCh ~ HCT chroma 48+)
+    double boost = fmin(fmax((double)chromaBoost, 0.55), 1.60);
+    double cPrimary        = fmin(fmax(seedC, 0.125) * boost, 0.28);
+    double cSecondary      = fmin(fmax(cPrimary * 0.34, 0.036), 0.09);
+    double cTertiary       = fmin(fmax(cPrimary * 0.68, 0.085), 0.19);
+    double cNeutral        = fmin(fmax(cPrimary * 0.085, 0.008), 0.022);
+    double cNeutralVariant = fmin(fmax(cPrimary * 0.16, 0.018), 0.042);
+
+    double hPrimary   = seedH;
+    double hSecondary = seedH + 0.12;             // Subtle harmonic shift
+    double hTertiary  = seedH + (M_PI / 3.0);     // Material 3 +60 deg complementary expressive accent
+    double hError     = 0.48;                     // Material 3 warm coral-red error hue (~27.5 deg in OkLab)
+    double cError     = 0.185;
 
     if (isDark) {
-        p->_primary              = [self hsbTone:h sat:sat * 0.58 bri:0.98 alpha:1.0];
-        p->_onPrimary            = [self hsbTone:h sat:sat * 0.85 bri:0.24 alpha:1.0];
-        p->_primaryContainer     = [self hsbTone:h sat:sat * 0.78 bri:0.42 alpha:1.0];
-        p->_onPrimaryContainer   = [self hsbTone:h sat:sat * 0.30 bri:0.98 alpha:1.0];
+        // Official Material 3 Dark Scheme Tones
+        p->_primary                 = lg_m3ToneColor(hPrimary, cPrimary, 80.0, 1.0);
+        p->_onPrimary               = lg_m3ToneColor(hPrimary, cPrimary, 20.0, 1.0);
+        p->_primaryContainer        = lg_m3ToneColor(hPrimary, cPrimary, 30.0, 1.0);
+        p->_onPrimaryContainer      = lg_m3ToneColor(hPrimary, cPrimary, 90.0, 1.0);
 
-        p->_secondaryContainer   = [self hsbTone:secHue sat:sat * 0.48 bri:0.34 alpha:1.0];
-        p->_onSecondaryContainer = [self hsbTone:secHue sat:sat * 0.22 bri:0.96 alpha:1.0];
+        p->_secondary               = lg_m3ToneColor(hSecondary, cSecondary, 80.0, 1.0);
+        p->_secondaryContainer      = lg_m3ToneColor(hSecondary, cSecondary, 30.0, 1.0);
+        p->_onSecondaryContainer    = lg_m3ToneColor(hSecondary, cSecondary, 90.0, 1.0);
 
-        p->_tertiaryContainer    = [self hsbTone:terHue sat:sat * 0.55 bri:0.38 alpha:1.0];
-        p->_onTertiaryContainer  = [self hsbTone:terHue sat:sat * 0.24 bri:0.97 alpha:1.0];
+        p->_tertiary                = lg_m3ToneColor(hTertiary, cTertiary, 80.0, 1.0);
+        p->_tertiaryContainer       = lg_m3ToneColor(hTertiary, cTertiary, 30.0, 1.0);
+        p->_onTertiaryContainer     = lg_m3ToneColor(hTertiary, cTertiary, 90.0, 1.0);
 
-        p->_surfaceContainerLowest = [self hsbTone:h sat:sat * 0.18 bri:0.09 alpha:1.0];
-        p->_surfaceContainer       = [self hsbTone:h sat:sat * 0.22 bri:0.15 alpha:1.0];
-        p->_surfaceContainerHigh   = [self hsbTone:h sat:sat * 0.25 bri:0.21 alpha:1.0];
-        p->_outlineVariant         = [self hsbTone:h sat:sat * 0.28 bri:0.45 alpha:0.42];
+        // M3 Expressive Dark Surface Container Ladder (Tone 4 -> 6 -> 10 -> 12 -> 17 -> 22)
+        p->_surfaceContainerLowest  = lg_m3ToneColor(hPrimary, cNeutral, 4.0,  1.0);
+        p->_surface                 = lg_m3ToneColor(hPrimary, cNeutral, 6.0,  1.0);
+        p->_surfaceContainerLow     = lg_m3ToneColor(hPrimary, cNeutral, 10.0, 1.0);
+        p->_surfaceContainer        = lg_m3ToneColor(hPrimary, cNeutral, 12.0, 1.0);
+        p->_surfaceContainerHigh    = lg_m3ToneColor(hPrimary, cNeutral, 17.0, 1.0);
+        p->_surfaceContainerHighest = lg_m3ToneColor(hPrimary, cNeutral, 22.0, 1.0);
 
-        p->_outgoingBubbleFill   = [self hsbTone:h sat:sat * 0.72 bri:0.44 alpha:0.86];
-        p->_incomingBubbleFill   = [self hsbTone:secHue sat:sat * 0.26 bri:0.20 alpha:0.78];
-        p->_glassTintWash        = [self hsbTone:h sat:sat * 0.45 bri:0.32 alpha:0.22];
+        p->_onSurface               = lg_m3ToneColor(hPrimary, cNeutral, 90.0, 1.0);
+        p->_onSurfaceVariant        = lg_m3ToneColor(hPrimary, cNeutralVariant, 80.0, 1.0);
+        p->_outline                 = lg_m3ToneColor(hPrimary, cNeutralVariant, 60.0, 1.0);
+        p->_outlineVariant          = lg_m3ToneColor(hPrimary, cNeutralVariant, 30.0, 1.0);
 
-        p->_deletedBadgeFill     = [UIColor colorWithRed:0.58 green:0.14 blue:0.20 alpha:0.72];
-        p->_deletedBadgeText     = [UIColor colorWithRed:1.00 green:0.85 blue:0.87 alpha:1.0];
-        p->_editedBadgeFill      = [self hsbTone:terHue sat:sat * 0.55 bri:0.38 alpha:0.72];
-        p->_editedBadgeText      = [self hsbTone:terHue sat:sat * 0.20 bri:0.98 alpha:1.0];
+        p->_inverseSurface          = lg_m3ToneColor(hPrimary, cNeutral, 90.0, 1.0);
+        p->_inverseOnSurface        = lg_m3ToneColor(hPrimary, cNeutral, 20.0, 1.0);
+        p->_inversePrimary          = lg_m3ToneColor(hPrimary, cPrimary, 40.0, 1.0);
+
+        p->_error                   = lg_m3ToneColor(hError, cError, 80.0, 1.0);
+        p->_errorContainer          = lg_m3ToneColor(hError, cError, 30.0, 1.0);
+        p->_onErrorContainer        = lg_m3ToneColor(hError, cError, 90.0, 1.0);
+
+        // Google Messages M3 Expressive Dark Chat Bubble Tokens (opaque perceptual tonal surfaces!)
+        p->_outgoingBubbleFill      = lg_m3ToneColor(hPrimary, cPrimary, 30.0, 1.0);
+        p->_incomingBubbleFill      = lg_m3ToneColor(hPrimary, cNeutralVariant, 17.0, 1.0);
+        p->_glassTintWash           = lg_m3ToneColor(hPrimary, cPrimary, 35.0, 0.24);
     } else {
-        p->_primary              = [self hsbTone:h sat:sat * 0.82 bri:0.68 alpha:1.0];
-        p->_onPrimary            = [UIColor whiteColor];
-        p->_primaryContainer     = [self hsbTone:h sat:sat * 0.24 bri:0.97 alpha:1.0];
-        p->_onPrimaryContainer   = [self hsbTone:h sat:sat * 0.88 bri:0.26 alpha:1.0];
+        // Official Material 3 Light Scheme Tones
+        p->_primary                 = lg_m3ToneColor(hPrimary, cPrimary, 40.0, 1.0);
+        p->_onPrimary               = lg_m3ToneColor(hPrimary, cPrimary, 100.0, 1.0);
+        p->_primaryContainer        = lg_m3ToneColor(hPrimary, cPrimary, 90.0, 1.0);
+        p->_onPrimaryContainer      = lg_m3ToneColor(hPrimary, cPrimary, 10.0, 1.0);
 
-        p->_secondaryContainer   = [self hsbTone:secHue sat:sat * 0.18 bri:0.94 alpha:1.0];
-        p->_onSecondaryContainer = [self hsbTone:secHue sat:sat * 0.75 bri:0.28 alpha:1.0];
+        p->_secondary               = lg_m3ToneColor(hSecondary, cSecondary, 40.0, 1.0);
+        p->_secondaryContainer      = lg_m3ToneColor(hSecondary, cSecondary, 90.0, 1.0);
+        p->_onSecondaryContainer    = lg_m3ToneColor(hSecondary, cSecondary, 10.0, 1.0);
 
-        p->_tertiaryContainer    = [self hsbTone:terHue sat:sat * 0.22 bri:0.95 alpha:1.0];
-        p->_onTertiaryContainer  = [self hsbTone:terHue sat:sat * 0.80 bri:0.28 alpha:1.0];
+        p->_tertiary                = lg_m3ToneColor(hTertiary, cTertiary, 40.0, 1.0);
+        p->_tertiaryContainer       = lg_m3ToneColor(hTertiary, cTertiary, 90.0, 1.0);
+        p->_onTertiaryContainer     = lg_m3ToneColor(hTertiary, cTertiary, 10.0, 1.0);
 
-        p->_surfaceContainerLowest = [self hsbTone:h sat:sat * 0.04 bri:0.99 alpha:1.0];
-        p->_surfaceContainer       = [self hsbTone:h sat:sat * 0.08 bri:0.95 alpha:1.0];
-        p->_surfaceContainerHigh   = [self hsbTone:h sat:sat * 0.12 bri:0.91 alpha:1.0];
-        p->_outlineVariant         = [self hsbTone:h sat:sat * 0.22 bri:0.72 alpha:0.45];
+        // M3 Expressive Light Surface Container Ladder (Tone 100 -> 98 -> 96 -> 94 -> 92 -> 90)
+        p->_surfaceContainerLowest  = lg_m3ToneColor(hPrimary, cNeutral, 100.0, 1.0);
+        p->_surface                 = lg_m3ToneColor(hPrimary, cNeutral, 98.0,  1.0);
+        p->_surfaceContainerLow     = lg_m3ToneColor(hPrimary, cNeutral, 96.0,  1.0);
+        p->_surfaceContainer        = lg_m3ToneColor(hPrimary, cNeutral, 94.0,  1.0);
+        p->_surfaceContainerHigh    = lg_m3ToneColor(hPrimary, cNeutral, 92.0,  1.0);
+        p->_surfaceContainerHighest = lg_m3ToneColor(hPrimary, cNeutral, 90.0,  1.0);
 
-        p->_outgoingBubbleFill   = [self hsbTone:h sat:sat * 0.26 bri:0.96 alpha:0.88];
-        p->_incomingBubbleFill   = [UIColor colorWithWhite:1.0 alpha:0.82];
-        p->_glassTintWash        = [self hsbTone:h sat:sat * 0.28 bri:0.95 alpha:0.24];
+        p->_onSurface               = lg_m3ToneColor(hPrimary, cNeutral, 10.0, 1.0);
+        p->_onSurfaceVariant        = lg_m3ToneColor(hPrimary, cNeutralVariant, 30.0, 1.0);
+        p->_outline                 = lg_m3ToneColor(hPrimary, cNeutralVariant, 50.0, 1.0);
+        p->_outlineVariant          = lg_m3ToneColor(hPrimary, cNeutralVariant, 80.0, 1.0);
 
-        p->_deletedBadgeFill     = [UIColor colorWithRed:0.99 green:0.86 blue:0.88 alpha:0.88];
-        p->_deletedBadgeText     = [UIColor colorWithRed:0.56 green:0.08 blue:0.16 alpha:1.0];
-        p->_editedBadgeFill      = [self hsbTone:terHue sat:sat * 0.22 bri:0.94 alpha:0.88];
-        p->_editedBadgeText      = [self hsbTone:terHue sat:sat * 0.85 bri:0.30 alpha:1.0];
+        p->_inverseSurface          = lg_m3ToneColor(hPrimary, cNeutral, 20.0, 1.0);
+        p->_inverseOnSurface        = lg_m3ToneColor(hPrimary, cNeutral, 95.0, 1.0);
+        p->_inversePrimary          = lg_m3ToneColor(hPrimary, cPrimary, 80.0, 1.0);
+
+        p->_error                   = lg_m3ToneColor(hError, cError, 40.0, 1.0);
+        p->_errorContainer          = lg_m3ToneColor(hError, cError, 90.0, 1.0);
+        p->_onErrorContainer        = lg_m3ToneColor(hError, cError, 10.0, 1.0);
+
+        // Google Messages M3 Expressive Light Chat Bubble Tokens
+        p->_outgoingBubbleFill      = lg_m3ToneColor(hPrimary, cPrimary, 90.0, 1.0);
+        p->_incomingBubbleFill      = lg_m3ToneColor(hPrimary, cNeutral, 94.0, 1.0);
+        p->_glassTintWash           = lg_m3ToneColor(hPrimary, cPrimary, 88.0, 0.24);
     }
+
+    p->_deletedBadgeFill = p->_errorContainer;
+    p->_deletedBadgeText = p->_onErrorContainer;
+    p->_editedBadgeFill  = p->_tertiaryContainer;
+    p->_editedBadgeText  = p->_onTertiaryContainer;
 
     return p;
 }
@@ -112,11 +251,11 @@
         double r = raw[i * 4] / 255.0;
         double g = raw[i * 4 + 1] / 255.0;
         double b = raw[i * 4 + 2] / 255.0;
-        double maxC = fmax(r, fmax(g, b));
-        double minC = fmin(r, fmin(g, b));
-        double chroma = maxC - minC;
-        // Favor saturated mid-tone pixels (Monet chroma scoring)
-        double weight = 0.15 + chroma * 2.5;
+        double L = 0, C = 0, H = 0;
+        lg_rgb_to_oklch(r, g, b, &L, &C, &H);
+        // Monet chroma scoring: favor vibrant mid-lightness wallpaper hues, ignore near-black/near-white
+        if (L < 0.12 || L > 0.94) continue;
+        double weight = 0.05 + C * 6.0;
         weightedR += r * weight;
         weightedG += g * weight;
         weightedB += b * weight;
