@@ -88,14 +88,6 @@ static BOOL lg_applyNativeCornerConfiguration(UIView *targetView, CGFloat tl, CG
     return YES;
 }
 
-static void lg_clearNativeCornerConfiguration(UIView *targetView) {
-    if (!targetView) return;
-    SEL setCfgSel = NSSelectorFromString(@"setCornerConfiguration:");
-    if ([targetView respondsToSelector:setCfgSel]) {
-        ((void (*)(id, SEL, id _Nullable))objc_msgSend)(targetView, setCfgSel, nil);
-    }
-}
-
 @interface LGLiquidGlassView ()
 @property (nonatomic, assign) BOOL usingNativeiOS26Glass;
 @property (nonatomic, strong) UIVisualEffectView *effectView;
@@ -108,6 +100,11 @@ static void lg_clearNativeCornerConfiguration(UIView *targetView) {
 @property (nonatomic, assign) CGFloat radiusTR;
 @property (nonatomic, assign) CGFloat radiusBR;
 @property (nonatomic, assign) CGFloat radiusBL;
+@property (nonatomic, assign) CGFloat appliedNativeTL;
+@property (nonatomic, assign) CGFloat appliedNativeTR;
+@property (nonatomic, assign) CGFloat appliedNativeBR;
+@property (nonatomic, assign) CGFloat appliedNativeBL;
+@property (nonatomic, assign) BOOL hasAppliedNativeCorners;
 // Legacy fallback layers (iOS 16-18 glass mode only)
 @property (nonatomic, strong, nullable) UIView *legacyTonalOverlayView;
 @property (nonatomic, strong, nullable) CAGradientLayer *legacySheenLayer;
@@ -221,7 +218,6 @@ static void lg_clearNativeCornerConfiguration(UIView *targetView) {
                                                                                    interactive:_allowsInteractiveFlex];
         _effectView = [[UIVisualEffectView alloc] initWithEffect:initialEffect];
         _effectView.layer.cornerCurve = kCACornerCurveContinuous;
-        _effectView.layer.cornerRadius = _cornerRadius;
         _effectView.userInteractionEnabled = NO;
         [self addSubview:_effectView];
     } else {
@@ -414,14 +410,31 @@ static void lg_clearNativeCornerConfiguration(UIView *targetView) {
             _m3TonalSurfaceView.layer.cornerRadius = maxR;
         }
     } else {
-        // Liquid Glass surface (_effectView is active): NEVER use layer.mask!
+        // Liquid Glass surface (_effectView is active): NEVER use layer.mask and NEVER pass nil to setCornerConfiguration:!
         _m3TonalSurfaceView.layer.mask = nil;
         _effectView.layer.mask = nil;
         self.layer.mask = nil;
 
-        if (_hasAsymmetricCorners) {
-            if (!lg_applyNativeCornerConfiguration(_effectView, tl, tr, br, bl)) {
-                // Fallback on pre-iOS 26 without breaking CABackdropLayer: mask only the large corners via CACornerMask
+        BOOL needsNativeUpdate = !_hasAppliedNativeCorners ||
+                                 fabs(_appliedNativeTL - tl) > 0.05 ||
+                                 fabs(_appliedNativeTR - tr) > 0.05 ||
+                                 fabs(_appliedNativeBR - br) > 0.05 ||
+                                 fabs(_appliedNativeBL - bl) > 0.05;
+        BOOL usedNative = _hasAppliedNativeCorners;
+        if (needsNativeUpdate) {
+            usedNative = lg_applyNativeCornerConfiguration(_effectView, tl, tr, br, bl);
+            if (usedNative) {
+                _hasAppliedNativeCorners = YES;
+                _appliedNativeTL = tl;
+                _appliedNativeTR = tr;
+                _appliedNativeBR = br;
+                _appliedNativeBL = bl;
+            }
+        }
+
+        if (!usedNative) {
+            // Fallback on pre-iOS 26 without breaking CABackdropLayer
+            if (_hasAsymmetricCorners) {
                 CACornerMask cm = 0;
                 CGFloat threshold = maxR * 0.55;
                 if (tl >= threshold) cm |= kCALayerMinXMinYCorner;
@@ -430,12 +443,11 @@ static void lg_clearNativeCornerConfiguration(UIView *targetView) {
                 if (bl >= threshold) cm |= kCALayerMinXMaxYCorner;
                 _effectView.layer.cornerRadius = maxR;
                 _effectView.layer.maskedCorners = cm;
+            } else {
+                _effectView.layer.maskedCorners = (kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner |
+                                                   kCALayerMaxXMaxYCorner | kCALayerMinXMaxYCorner);
+                _effectView.layer.cornerRadius = maxR;
             }
-        } else {
-            lg_clearNativeCornerConfiguration(_effectView);
-            _effectView.layer.maskedCorners = (kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner |
-                                               kCALayerMaxXMaxYCorner | kCALayerMinXMaxYCorner);
-            _effectView.layer.cornerRadius = maxR;
         }
     }
 
