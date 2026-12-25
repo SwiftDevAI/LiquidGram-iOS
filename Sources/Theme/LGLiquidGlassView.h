@@ -5,7 +5,7 @@ NS_ASSUME_NONNULL_BEGIN
 typedef NS_ENUM(NSInteger, LGSurfaceRole) {
     LGSurfaceRoleLiquidChrome  = 0, // Crystal-clear iOS 26/27 UIGlassEffect(.clear) optical refraction lens
     LGSurfaceRoleMaterialTonal = 1, // Genuine Material 3 Expressive opaque tonal container (primaryContainer / surfaceContainerHigh)
-    LGSurfaceRoleHybridPill    = 2  // Expressive pill / chip container
+    LGSurfaceRoleHybridPill    = 2  // Expressive tinted glass pill / chip / floating control
 };
 
 @interface LGLiquidGlassView : UIView
@@ -14,6 +14,7 @@ typedef NS_ENUM(NSInteger, LGSurfaceRole) {
 @property (nonatomic, assign) CGFloat cornerRadius;
 @property (nonatomic, assign) BOOL allowsInteractiveFlex;
 @property (nonatomic, strong, nullable) UIColor *customTonalFill;
+@property (nonatomic, strong, nullable) UIColor *customGlassTint;
 @property (nonatomic, strong, nullable) UIColor *customOutlineColor;
 @property (nonatomic, strong, readonly) UIView *contentView;
 
@@ -22,6 +23,8 @@ typedef NS_ENUM(NSInteger, LGSurfaceRole) {
 
 /**
  * Applies Google Messages Material 3 Expressive per-corner radii (e.g. 24pt outer / 6pt grouped inner & directional tail).
+ * Uses native iOS 26/27 UICornerConfiguration on UIVisualEffectView (ZERO layer.mask!) so UIGlassEffect CABackdropLayer
+ * refraction remains 100% live on every asymmetric and symmetric bubble!
  */
 - (void)setCornerRadiiTopLeft:(CGFloat)tl topRight:(CGFloat)tr bottomRight:(CGFloat)br bottomLeft:(CGFloat)bl;
 - (void)refreshAppearance;

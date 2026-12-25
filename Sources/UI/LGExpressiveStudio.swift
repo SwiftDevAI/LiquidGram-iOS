@@ -2,6 +2,273 @@ import SwiftUI
 import UIKit
 import ExpressiveUI
 
+// MARK: - Native UIKit UIGlassEffect Surface Representable (Zero layer.mask!)
+
+private struct LGNativeGlassSurface: UIViewRepresentable {
+    var topLeft: CGFloat
+    var topRight: CGFloat
+    var bottomRight: CGFloat
+    var bottomLeft: CGFloat
+    var interactive: Bool = false
+    var glassTint: UIColor? = nil
+    var outlineColor: UIColor? = nil
+
+    func makeUIView(context: Context) -> LGLiquidGlassView {
+        let maxR = max(max(topLeft, topRight), max(bottomRight, bottomLeft))
+        let v = LGLiquidGlassView(role: .liquidChrome, cornerRadius: maxR, interactive: interactive)
+        v.isUserInteractionEnabled = false
+        return v
+    }
+
+    func updateUIView(_ uiView: LGLiquidGlassView, context: Context) {
+        uiView.role = .liquidChrome
+        uiView.allowsInteractiveFlex = interactive
+        uiView.customGlassTint = glassTint
+        uiView.customOutlineColor = outlineColor
+        uiView.setCornerRadiiTopLeft(topLeft, topRight: topRight, bottomRight: bottomRight, bottomLeft: bottomLeft)
+        uiView.refreshAppearance()
+    }
+}
+
+// MARK: - iOS 27 Liquid Glass Switch (Refractive UIGlassEffect Droplet Thumb)
+
+private struct LGLiquidGlassToggleRow<LabelContent: View>: View {
+    @Binding var isOn: Bool
+    var accentColor: Color
+    var accentUIColor: UIColor
+    var isDark: Bool
+    var useM3Shape: Bool = false
+    @ViewBuilder var label: () -> LabelContent
+
+    @State private var isPressed: Bool = false
+
+    private var trackWidth: CGFloat { useM3Shape ? 54 : 58 }
+    private var trackHeight: CGFloat { 32 }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            label()
+            Spacer(minLength: 0)
+            glassSwitchControl
+        }
+    }
+
+    private var glassSwitchControl: some View {
+        let restThumbW: CGFloat = useM3Shape ? (isOn ? 24 : 18) : 29
+        let restThumbH: CGFloat = useM3Shape ? (isOn ? 24 : 18) : 24
+        let activeThumbW: CGFloat = isPressed ? (useM3Shape ? 30 : 37) : restThumbW
+        let activeThumbH: CGFloat = isPressed ? (useM3Shape ? 28 : 28) : restThumbH
+        let thumbRadius: CGFloat = (useM3Shape && isPressed) ? 9 : (activeThumbH * 0.5)
+
+        let travelInset: CGFloat = 3.5
+        let offsetX: CGFloat = isOn
+            ? (trackWidth - activeThumbW - travelInset)
+            : travelInset
+
+        return ZStack(alignment: .leading) {
+            // Translucent Liquid Glass Track
+            LGNativeGlassSurface(
+                topLeft: trackHeight * 0.5,
+                topRight: trackHeight * 0.5,
+                bottomRight: trackHeight * 0.5,
+                bottomLeft: trackHeight * 0.5,
+                interactive: false,
+                glassTint: isOn
+                    ? accentUIColor.withAlphaComponent(isDark ? 0.52 : 0.46)
+                    : UIColor(white: isDark ? 0.85 : 0.35, alpha: 0.12),
+                outlineColor: isOn
+                    ? accentUIColor.withAlphaComponent(0.75)
+                    : UIColor(white: 1.0, alpha: isDark ? 0.28 : 0.55)
+            )
+            .background(
+                Capsule(style: .continuous)
+                    .fill(isOn ? accentColor.opacity(isDark ? 0.38 : 0.30) : Color.primary.opacity(0.06))
+            )
+
+            // Refractive Crystal UIGlassEffect Droplet Thumb
+            ZStack {
+                LGNativeGlassSurface(
+                    topLeft: thumbRadius,
+                    topRight: thumbRadius,
+                    bottomRight: thumbRadius,
+                    bottomLeft: thumbRadius,
+                    interactive: true,
+                    glassTint: isPressed
+                        ? UIColor(white: 1.0, alpha: 0.08)
+                        : UIColor(white: 1.0, alpha: isDark ? 0.22 : 0.52),
+                    outlineColor: UIColor(white: 1.0, alpha: isPressed ? 0.85 : 0.65)
+                )
+                .shadow(color: .black.opacity(isPressed ? 0.26 : 0.16), radius: isPressed ? 6 : 3, x: 0, y: 2)
+
+                if useM3Shape && isOn {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 11, weight: .black))
+                        .foregroundStyle(isDark ? .white : accentColor)
+                }
+            }
+            .frame(width: activeThumbW, height: activeThumbH)
+            .offset(x: max(2, min(trackWidth - activeThumbW - 2, offsetX)))
+        }
+        .frame(width: trackWidth, height: trackHeight)
+        .contentShape(Rectangle())
+        .animation(.spring(response: 0.26, dampingFraction: 0.68), value: isOn)
+        .animation(.spring(response: 0.22, dampingFraction: 0.62), value: isPressed)
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { drag in
+                    if !isPressed {
+                        isPressed = true
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    }
+                    if abs(drag.translation.width) > 10 {
+                        let targetOn = drag.location.x > (trackWidth * 0.5)
+                        if targetOn != isOn {
+                            isOn = targetOn
+                            UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
+                        }
+                    }
+                }
+                .onEnded { drag in
+                    isPressed = false
+                    if abs(drag.translation.width) <= 10 {
+                        isOn.toggle()
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    }
+                }
+        )
+    }
+}
+
+// MARK: - iOS 27 Liquid Glass Slider (Refractive UIGlassEffect Droplet Lens Thumb)
+
+private struct LGLiquidGlassSlider: View {
+    @Binding var value: Double
+    let bounds: ClosedRange<Double>
+    var step: Double? = nil
+    var accentColor: Color
+    var accentUIColor: UIColor
+    var isDark: Bool
+    var useM3Shape: Bool = false
+
+    @State private var isDragging: Bool = false
+
+    private var fraction: CGFloat {
+        let span = bounds.upperBound - bounds.lowerBound
+        guard span > 0 else { return 0 }
+        return CGFloat(min(max((value - bounds.lowerBound) / span, 0), 1))
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let totalW = max(40, proxy.size.width)
+            let trackH: CGFloat = useM3Shape ? 16 : 9
+            let restThumbW: CGFloat = useM3Shape ? 8 : 32
+            let restThumbH: CGFloat = useM3Shape ? 38 : 22
+            let thumbW: CGFloat = isDragging ? (useM3Shape ? 14 : 42) : restThumbW
+            let thumbH: CGFloat = isDragging ? (useM3Shape ? 42 : 29) : restThumbH
+            let thumbRadius: CGFloat = useM3Shape ? (isDragging ? 5 : 4) : (thumbH * 0.5)
+
+            let usableW = max(1, totalW - restThumbW)
+            let centerX = restThumbW * 0.5 + usableW * fraction
+            let fillW = max(trackH, min(totalW, centerX))
+
+            ZStack(alignment: .leading) {
+                // Translucent Glass Track
+                LGNativeGlassSurface(
+                    topLeft: trackH * 0.5,
+                    topRight: trackH * 0.5,
+                    bottomRight: trackH * 0.5,
+                    bottomLeft: trackH * 0.5,
+                    interactive: false,
+                    glassTint: UIColor(white: isDark ? 0.85 : 0.30, alpha: 0.12),
+                    outlineColor: UIColor(white: 1.0, alpha: isDark ? 0.24 : 0.50)
+                )
+                .frame(width: totalW, height: trackH)
+
+                // Glowing Monet Glass Active Fill (visible refracting RIGHT THROUGH the glass droplet thumb!)
+                Capsule(style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                accentColor.opacity(isDark ? 0.72 : 0.62),
+                                accentColor.opacity(isDark ? 0.92 : 0.82)
+                            ],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                    )
+                    .frame(width: fillW, height: trackH)
+
+                // Discrete Step Dots if stepped
+                if let step, step > 0 {
+                    let count = Int(round((bounds.upperBound - bounds.lowerBound) / step))
+                    if count > 1 && count <= 20 {
+                        ForEach(0...count, id: \.self) { idx in
+                            let f = CGFloat(idx) / CGFloat(count)
+                            let dotX = restThumbW * 0.5 + usableW * f
+                            Circle()
+                                .fill(Color.white.opacity(f <= fraction ? 0.85 : 0.38))
+                                .frame(width: 3.5, height: 3.5)
+                                .offset(x: dotX - 1.75)
+                        }
+                    }
+                }
+
+                // Optical UIGlassEffect(.clear, interactive: true) Droplet Lens Thumb
+                LGNativeGlassSurface(
+                    topLeft: thumbRadius,
+                    topRight: thumbRadius,
+                    bottomRight: thumbRadius,
+                    bottomLeft: thumbRadius,
+                    interactive: true,
+                    glassTint: isDragging
+                        ? UIColor(white: 1.0, alpha: 0.05)
+                        : UIColor(white: 1.0, alpha: isDark ? 0.20 : 0.48),
+                    outlineColor: UIColor(white: 1.0, alpha: isDragging ? 0.90 : 0.68)
+                )
+                .frame(width: thumbW, height: thumbH)
+                .shadow(color: .black.opacity(isDragging ? 0.28 : 0.16), radius: isDragging ? 8 : 4, x: 0, y: 2)
+                .offset(x: max(0, min(totalW - thumbW, centerX - thumbW * 0.5)))
+            }
+            .frame(width: totalW, height: 44)
+            .contentShape(Rectangle())
+            .animation(.spring(response: 0.22, dampingFraction: 0.66), value: isDragging)
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { drag in
+                        if !isDragging {
+                            isDragging = true
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        }
+                        updateValue(at: drag.location.x, totalWidth: totalW, pad: restThumbW * 0.5)
+                    }
+                    .onEnded { drag in
+                        updateValue(at: drag.location.x, totalWidth: totalW, pad: restThumbW * 0.5)
+                        isDragging = false
+                    }
+            )
+        }
+        .frame(height: 44)
+    }
+
+    private func updateValue(at x: CGFloat, totalWidth: CGFloat, pad: CGFloat) {
+        let usable = max(1, totalWidth - pad * 2)
+        let rawFrac = Double(min(max((x - pad) / usable, 0), 1))
+        var next = bounds.lowerBound + rawFrac * (bounds.upperBound - bounds.lowerBound)
+        if let step, step > 0 {
+            let steps = round((next - bounds.lowerBound) / step)
+            next = min(bounds.upperBound, max(bounds.lowerBound, bounds.lowerBound + steps * step))
+        }
+        if abs(next - value) > 0.0005 {
+            let crossedStep = (step != nil) && (abs(next - value) >= (step! * 0.5))
+            value = next
+            if crossedStep {
+                UISelectionFeedbackGenerator().selectionChanged()
+            }
+        }
+    }
+}
+
 // MARK: - Material 3 Expressive Variable-Corner Shape (24pt outer / 6pt grouped inner)
 
 private struct LGVariableCornerRect: Shape {
@@ -77,15 +344,23 @@ private enum LGM3TileSlot {
     case middle
     case bottom
 
-    var shape: LGVariableCornerRect {
+    func radii(useM3Asymmetric: Bool) -> (tl: CGFloat, tr: CGFloat, br: CGFloat, bl: CGFloat) {
+        if !useM3Asymmetric {
+            return (22, 22, 22, 22)
+        }
         let outer: CGFloat = 24
         let inner: CGFloat = 6
         switch self {
-        case .single: return LGVariableCornerRect(topLeft: outer, topRight: outer, bottomRight: outer, bottomLeft: outer)
-        case .top:    return LGVariableCornerRect(topLeft: outer, topRight: outer, bottomRight: inner, bottomLeft: inner)
-        case .middle: return LGVariableCornerRect(topLeft: inner, topRight: inner, bottomRight: inner, bottomLeft: inner)
-        case .bottom: return LGVariableCornerRect(topLeft: inner, topRight: inner, bottomRight: outer, bottomLeft: outer)
+        case .single: return (outer, outer, outer, outer)
+        case .top:    return (outer, outer, inner, inner)
+        case .middle: return (inner, inner, inner, inner)
+        case .bottom: return (inner, inner, outer, outer)
         }
+    }
+
+    func shape(useM3Asymmetric: Bool = true) -> LGVariableCornerRect {
+        let r = radii(useM3Asymmetric: useM3Asymmetric)
+        return LGVariableCornerRect(topLeft: r.tl, topRight: r.tr, bottomRight: r.br, bottomLeft: r.bl)
     }
 }
 
@@ -178,6 +453,16 @@ private final class LGStudioViewModel: ObservableObject {
     private var isSyncing = false
     private var observers: [NSObjectProtocol] = []
 
+    /// Mode helpers:
+    /// 0 = Гибрид (Shapes = Material 3, Material = Liquid Glass)
+    /// 1 = Liquid Glass (Shapes = Apple Continuous Capsules, Material = Liquid Glass, Controls = Liquid Glass)
+    /// 2 = Material 3 (Shapes = Material 3, Material = Opaque Tonal M3, Controls = ExpressiveUI M3)
+    var isPureLiquidGlass: Bool { visualModeRaw == 1 }
+    var isHybridM3Glass: Bool { visualModeRaw == 0 }
+    var isPureMaterial3: Bool { visualModeRaw == 2 }
+    var usesGlassMaterial: Bool { visualModeRaw == 0 || visualModeRaw == 1 }
+    var usesM3Shapes: Bool { visualModeRaw == 0 || visualModeRaw == 2 }
+
     init() {
         let cfg = LGConfig.sharedInstance()
         self.customUIEnabled = cfg.customUIEnabled
@@ -257,7 +542,7 @@ private struct LGM3SeedPreset: Identifiable {
     ]
 }
 
-// MARK: - Main ExpressiveUI LiquidGram Studio View
+// MARK: - Main Adaptive LiquidGram Studio View (ExpressiveUI M3 x Native iOS 27 Liquid Glass)
 
 private struct LGExpressiveStudioView: View {
     @Environment(\.colorScheme) private var colorScheme
@@ -288,7 +573,7 @@ private struct LGExpressiveStudioView: View {
         let c = theme.expressive
 
         ZStack {
-            Color(uiColor: p.surface)
+            studioBackdrop(palette: p, colors: c)
                 .ignoresSafeArea()
 
             ScrollView(.vertical, showsIndicators: false) {
@@ -296,7 +581,7 @@ private struct LGExpressiveStudioView: View {
                     heroHeaderCard(palette: p, colors: c)
                     liveGroupedChatPreview(palette: p, colors: c)
 
-                    sectionHeader("ВИЗУАЛЬНЫЙ ДВИЖОК M3 EXPRESSIVE", colors: c)
+                    sectionHeader(model.isPureLiquidGlass ? "ДВИЖОК LIQUID GLASS IOS 27" : "ВИЗУАЛЬНЫЙ ДВИЖОК M3 × GLASS", colors: c)
                     visualEngineGroup(palette: p, colors: c)
 
                     sectionHeader("ПАЛИТРА MATERIAL YOU (OKLCH MONET)", colors: c)
@@ -310,43 +595,9 @@ private struct LGExpressiveStudioView: View {
                 .padding(.bottom, 116)
             }
         }
-        .expressiveFloatingToolbar(alignment: .bottomTrailing) {
-            ExpressiveFloatingToolbar(
-                expanded: true,
-                variant: .vibrant,
-                fab: ExpressiveToolbarFAB(
-                    systemImage: "checkmark",
-                    label: "Готово",
-                    action: onDismiss
-                ),
-                items: [
-                    ExpressiveToolbarItem(
-                        systemImage: "clock.arrow.circlepath",
-                        label: "Демо правок"
-                    ) {
-                        hapticLight()
-                        onOpenDemoHistory()
-                    },
-                    ExpressiveToolbarItem(
-                        systemImage: "app.badge.sparkles",
-                        label: "Иконка приложения"
-                    ) {
-                        hapticLight()
-                        onSwitchAppIcon { msg in
-                            Task { await snackbars.showSnackbar(LocalizedStringKey(msg)) }
-                        }
-                    },
-                    ExpressiveToolbarItem(
-                        systemImage: "arrow.counterclockwise",
-                        label: "Сброс настроек"
-                    ) {
-                        hapticMedium()
-                        LGConfig.sharedInstance().resetToDefaults()
-                        model.syncFromConfig()
-                        Task { await snackbars.showSnackbar("Настройки M3 Expressive сброшены") }
-                    }
-                ]
-            )
+        .overlay(alignment: .bottomTrailing) {
+            bottomActionToolbar(palette: p, colors: c)
+                .padding(16)
         }
         .overlay(alignment: .bottom) {
             ExpressiveSnackbarHost(snackbars)
@@ -354,6 +605,7 @@ private struct LGExpressiveStudioView: View {
                 .padding(.bottom, 92)
         }
         .expressiveColors(c)
+        .animation(ExpressiveMotion.fastSpatial, value: model.visualModeRaw)
         .alert("Очистить базу сообщений?", isPresented: $showClearVaultConfirm) {
             Button("Отмена", role: .cancel) {}
             Button("Очистить", role: .destructive) {
@@ -363,6 +615,114 @@ private struct LGExpressiveStudioView: View {
             }
         } message: {
             Text("Все сохранённые версии правок и метки удалённых сообщений будут удалены из локальной SQLite базы.")
+        }
+    }
+
+    // MARK: - Dynamic Backdrop (Rich Refractive Mesh in Glass/Hybrid, Pure Surface in M3)
+
+    @ViewBuilder
+    private func studioBackdrop(palette: LGMaterialYouPalette, colors: ExpressiveColors) -> some View {
+        if model.usesGlassMaterial {
+            ZStack {
+                Color(uiColor: palette.surface)
+                LinearGradient(
+                    colors: [
+                        colors.primary.opacity(palette.isDark ? 0.36 : 0.24),
+                        colors.surfaceContainer,
+                        colors.tertiaryContainer.opacity(palette.isDark ? 0.42 : 0.48)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                Circle()
+                    .fill(colors.primary.opacity(palette.isDark ? 0.32 : 0.24))
+                    .frame(width: 280, height: 280)
+                    .blur(radius: 48)
+                    .offset(x: -110, y: -220)
+                Circle()
+                    .fill(colors.tertiaryContainer.opacity(palette.isDark ? 0.40 : 0.55))
+                    .frame(width: 260, height: 260)
+                    .blur(radius: 52)
+                    .offset(x: 120, y: 160)
+            }
+        } else {
+            Color(uiColor: palette.surface)
+        }
+    }
+
+    // MARK: - Adaptive Toggle & Slider Helpers (Liquid Glass vs Hybrid vs Material 3)
+
+    @ViewBuilder
+    private func adaptiveToggle<LabelContent: View>(
+        isOn: Binding<Bool>,
+        palette: LGMaterialYouPalette,
+        colors: ExpressiveColors,
+        @ViewBuilder label: @escaping () -> LabelContent
+    ) -> some View {
+        if model.isPureLiquidGlass {
+            // Pure Apple iOS 27 Liquid Glass Switch (refractive droplet capsule)
+            LGLiquidGlassToggleRow(
+                isOn: isOn,
+                accentColor: colors.primary,
+                accentUIColor: palette.primary,
+                isDark: palette.isDark,
+                useM3Shape: false,
+                label: label
+            )
+        } else if model.isHybridM3Glass {
+            // Hybrid: M3 Switch geometry & checkmark + Liquid Glass material
+            LGLiquidGlassToggleRow(
+                isOn: isOn,
+                accentColor: colors.primary,
+                accentUIColor: palette.primary,
+                isDark: palette.isDark,
+                useM3Shape: true,
+                label: label
+            )
+        } else {
+            // Pure Material 3 Expressive Switch from ExpressiveUI
+            Toggle(isOn: isOn, label: label)
+                .toggleStyle(.expressive)
+        }
+    }
+
+    @ViewBuilder
+    private func adaptiveSlider(
+        value: Binding<Double>,
+        in bounds: ClosedRange<Double>,
+        step: Double? = nil,
+        palette: LGMaterialYouPalette,
+        colors: ExpressiveColors
+    ) -> some View {
+        if model.isPureLiquidGlass {
+            // Pure Apple iOS 27 Liquid Glass Slider (capsule lens droplet thumb)
+            LGLiquidGlassSlider(
+                value: value,
+                bounds: bounds,
+                step: step,
+                accentColor: colors.primary,
+                accentUIColor: palette.primary,
+                isDark: palette.isDark,
+                useM3Shape: false
+            )
+        } else if model.isHybridM3Glass {
+            // Hybrid: M3 thick 16pt track & vertical bar shape + Liquid Glass material
+            LGLiquidGlassSlider(
+                value: value,
+                bounds: bounds,
+                step: step,
+                accentColor: colors.primary,
+                accentUIColor: palette.primary,
+                isDark: palette.isDark,
+                useM3Shape: true
+            )
+        } else {
+            // Pure Material 3 Expressive Slider from ExpressiveUI
+            if let step {
+                ExpressiveSlider(value: value, in: bounds, step: step)
+            } else {
+                ExpressiveSlider(value: value, in: bounds)
+            }
         }
     }
 
@@ -377,24 +737,55 @@ private struct LGExpressiveStudioView: View {
             .padding(.bottom, -10)
     }
 
-    // MARK: - Grouped Tile Container (Android 16 M3 Expressive 24pt / 6pt Containment)
+    // MARK: - Adaptive Tile Container (M3 24/6pt Grouped vs Apple 22pt Floating Liquid Glass)
 
-    private func m3Tile<Content: View>(
+    private func adaptiveTile<Content: View>(
         slot: LGM3TileSlot,
-        fill: Color,
+        palette: LGMaterialYouPalette,
+        colors: ExpressiveColors,
         @ViewBuilder content: () -> Content
     ) -> some View {
-        content()
+        let useAsymmetricM3 = model.usesM3Shapes
+        let r = slot.radii(useM3Asymmetric: useAsymmetricM3)
+
+        return content()
             .padding(.horizontal, 18)
             .padding(.vertical, 15)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(fill, in: slot.shape)
+            .background {
+                if model.usesGlassMaterial {
+                    LGNativeGlassSurface(
+                        topLeft: r.tl,
+                        topRight: r.tr,
+                        bottomRight: r.br,
+                        bottomLeft: r.bl,
+                        interactive: false,
+                        glassTint: model.isPureLiquidGlass
+                            ? nil
+                            : palette.surfaceContainerHigh.withAlphaComponent(palette.isDark ? 0.16 : 0.22),
+                        outlineColor: UIColor(white: 1.0, alpha: palette.isDark ? 0.26 : 0.54)
+                    )
+                } else {
+                    slot.shape(useM3Asymmetric: true)
+                        .fill(colors.surfaceContainerLow)
+                }
+            }
     }
 
-    // MARK: - 1. Hero Header Card with 35-Shape ExpressiveMaterialShapes & Contained Loading Emblem
+    private var groupTileSpacing: CGFloat {
+        model.isPureLiquidGlass ? 8 : 2
+    }
+
+    // MARK: - 1. Hero Header Card ("Liquid\nGram" Clean 2-Line Stack)
 
     private func heroHeaderCard(palette: LGMaterialYouPalette, colors: ExpressiveColors) -> some View {
         let currentHero = Self.heroShapes[heroShapeIndex % Self.heroShapes.count]
+        let badgeTag: String = {
+            if model.isPureLiquidGlass { return "GLASS" }
+            if model.isHybridM3Glass { return "HYBRID" }
+            return "M3E"
+        }()
+        let titleFG: Color = model.usesGlassMaterial ? colors.onSurface : colors.onPrimaryContainer
 
         return HStack(spacing: 16) {
             Button {
@@ -404,55 +795,97 @@ private struct LGExpressiveStudioView: View {
                 }
             } label: {
                 ZStack {
-                    currentHero.polygon
-                        .fill(colors.primary)
+                    if model.isPureLiquidGlass {
+                        LGNativeGlassSurface(
+                            topLeft: 30, topRight: 30, bottomRight: 30, bottomLeft: 30,
+                            interactive: true,
+                            glassTint: palette.primary.withAlphaComponent(0.32),
+                            outlineColor: UIColor(white: 1.0, alpha: 0.70)
+                        )
                         .frame(width: 60, height: 60)
+                    } else if model.isHybridM3Glass {
+                        currentHero.polygon
+                            .fill(colors.primary.opacity(0.35))
+                            .overlay(currentHero.polygon.stroke(Color.white.opacity(0.65), lineWidth: 1.2))
+                            .frame(width: 60, height: 60)
+                    } else {
+                        currentHero.polygon
+                            .fill(colors.primary)
+                            .frame(width: 60, height: 60)
+                    }
                     Image(systemName: "paperplane.fill")
                         .font(.system(size: 23, weight: .bold))
-                        .foregroundStyle(colors.onPrimary)
+                        .foregroundStyle(model.usesGlassMaterial ? colors.primary : colors.onPrimary)
                 }
             }
             .buttonStyle(.plain)
 
             VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 8) {
-                    Text("LiquidGram")
-                        .font(.system(size: 26, weight: .black, design: .rounded))
-                        .foregroundStyle(colors.onPrimaryContainer)
+                // Explicit two-line "Liquid" / "Gram" break so it never wraps as "LiquidGr / am"!
+                VStack(alignment: .leading, spacing: -3) {
+                    Text("Liquid")
+                        .font(.system(size: 25, weight: .black, design: .rounded))
+                        .foregroundStyle(titleFG)
+                        .fixedSize(horizontal: true, vertical: true)
 
-                    Text("M3E")
-                        .font(.system(size: 11, weight: .heavy, design: .rounded))
-                        .foregroundStyle(colors.onTertiaryContainer)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(colors.tertiaryContainer, in: Capsule())
+                    HStack(alignment: .center, spacing: 8) {
+                        Text("Gram")
+                            .font(.system(size: 25, weight: .black, design: .rounded))
+                            .foregroundStyle(titleFG)
+                            .fixedSize(horizontal: true, vertical: true)
+
+                        Text(badgeTag)
+                            .font(.system(size: 10.5, weight: .heavy, design: .rounded))
+                            .foregroundStyle(colors.onTertiaryContainer)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(colors.tertiaryContainer, in: Capsule())
+                            .fixedSize(horizontal: true, vertical: true)
+                    }
                 }
 
-                Text("Material 3 Expressive × iOS 27 Glass")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(colors.onPrimaryContainer.opacity(0.84))
+                Text(
+                    model.isPureLiquidGlass
+                        ? "Чистое оптическое стекло iOS 27"
+                        : (model.isHybridM3Glass
+                            ? "Формы Material 3 × Материал Liquid Glass"
+                            : "Настоящий тональный Material 3 Expressive")
+                )
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(titleFG.opacity(0.84))
 
-                Text("Нажми на фигуру (\(currentHero.label)) · ExpressiveUI")
+                Text("Нажми на фигуру (\(currentHero.label))")
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(colors.onPrimaryContainer.opacity(0.68))
+                    .foregroundStyle(titleFG.opacity(0.65))
             }
 
             Spacer(minLength: 0)
 
             ExpressiveLoadingIndicator(contained: false)
-                .scaleEffect(0.82)
+                .scaleEffect(0.80)
         }
         .padding(18)
-        .background(colors.primaryContainer, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .background {
+            if model.usesGlassMaterial {
+                LGNativeGlassSurface(
+                    topLeft: 28, topRight: 28, bottomRight: 28, bottomLeft: 28,
+                    interactive: false,
+                    glassTint: palette.primary.withAlphaComponent(palette.isDark ? 0.20 : 0.16),
+                    outlineColor: UIColor(white: 1.0, alpha: palette.isDark ? 0.34 : 0.62)
+                )
+            } else {
+                RoundedRectangle(cornerRadius: 28, style: .continuous)
+                    .fill(colors.primaryContainer)
+            }
+        }
     }
 
-    // MARK: - 2. Live Grouped Chat Preview (Asymmetric 24pt / 6pt Bubbles + M3 Chips)
+    // MARK: - 2. Live Grouped Chat Preview (Glass vs Hybrid M3-Shape+Glass vs Tonal M3)
 
     private func liveGroupedChatPreview(palette: LGMaterialYouPalette, colors: ExpressiveColors) -> some View {
         let R = CGFloat(model.bubbleCornerRadius)
-        let r: CGFloat = model.expressiveAsymmetricCorners ? 6 : R
-        let isPureGlass = (model.visualModeRaw == 1)
-        let isPureM3 = (model.visualModeRaw == 2)
+        let useAsym = model.usesM3Shapes && model.expressiveAsymmetricCorners
+        let r: CGFloat = useAsym ? 6 : R
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -460,17 +893,16 @@ private struct LGExpressiveStudioView: View {
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(colors.onSurfaceVariant)
                 Spacer()
-                Text(model.expressiveAsymmetricCorners ? "Углы \(Int(R))/\(Int(r))pt" : "Углы \(Int(R))pt")
+                Text(useAsym ? "M3 \(Int(R))/\(Int(r))pt" : "Glass \(Int(R))pt")
                     .font(.system(size: 12, weight: .semibold, design: .monospaced))
                     .foregroundStyle(colors.primary)
             }
 
             ZStack {
-                // Wallpaper backdrop to showcase difference between opaque M3 tonal & clear iOS 27 Liquid Glass
                 LinearGradient(
                     colors: [
-                        colors.primary.opacity(palette.isDark ? 0.34 : 0.24),
-                        colors.tertiaryContainer.opacity(palette.isDark ? 0.45 : 0.55),
+                        colors.primary.opacity(palette.isDark ? 0.44 : 0.32),
+                        colors.tertiaryContainer.opacity(palette.isDark ? 0.55 : 0.65),
                         colors.surfaceContainerHighest
                     ],
                     startPoint: .topLeading,
@@ -478,22 +910,22 @@ private struct LGExpressiveStudioView: View {
                 )
                 .overlay(alignment: .topTrailing) {
                     ExpressiveMaterialShapes.clover8Leaf
-                        .fill(colors.primary.opacity(0.16))
-                        .frame(width: 110, height: 110)
-                        .offset(x: 18, y: -18)
+                        .fill(colors.primary.opacity(0.26))
+                        .frame(width: 112, height: 112)
+                        .offset(x: 16, y: -16)
                 }
                 .overlay(alignment: .bottomLeading) {
                     ExpressiveMaterialShapes.sunny
-                        .fill(colors.tertiaryContainer.opacity(0.38))
+                        .fill(colors.tertiaryContainer.opacity(0.48))
                         .frame(width: 96, height: 96)
-                        .offset(x: -16, y: 20)
+                        .offset(x: -14, y: 18)
                 }
 
                 VStack(spacing: 8) {
-                    // Grouped Incoming Bubbles (2pt seam, 24pt outer / 6pt inner)
-                    VStack(alignment: .leading, spacing: 2) {
+                    // Grouped Incoming Bubbles
+                    VStack(alignment: .leading, spacing: model.isPureLiquidGlass ? 5 : 2) {
                         HStack {
-                            Text("Привет! Это сгруппированные пузыри M3")
+                            Text("Все сообщения реально в стекле!")
                                 .font(.system(size: 13.5, weight: .medium))
                                 .foregroundStyle(colors.onSurface)
                             Spacer(minLength: 4)
@@ -502,19 +934,21 @@ private struct LGExpressiveStudioView: View {
                         .padding(.vertical, 9)
                         .frame(maxWidth: 268, alignment: .leading)
                         .background {
-                            let shape = LGVariableCornerRect(topLeft: R, topRight: R, bottomRight: R, bottomLeft: r)
-                            if isPureM3 {
+                            if model.usesGlassMaterial {
+                                LGNativeGlassSurface(
+                                    topLeft: R, topRight: R, bottomRight: R, bottomLeft: r,
+                                    interactive: false,
+                                    glassTint: nil
+                                )
+                            } else {
+                                let shape = LGVariableCornerRect(topLeft: R, topRight: R, bottomRight: R, bottomLeft: r)
                                 shape.fill(colors.surfaceContainerHigh)
                                     .overlay(shape.stroke(colors.outlineVariant.opacity(0.45), lineWidth: 1))
-                            } else {
-                                shape.fill(.ultraThinMaterial)
-                                    .overlay(shape.fill(colors.surfaceContainerHigh.opacity(model.glassDensity * 0.42)))
-                                    .overlay(shape.stroke(Color.white.opacity(palette.isDark ? 0.28 : 0.62), lineWidth: 0.9))
                             }
                         }
 
                         HStack(spacing: 8) {
-                            Text("Собеседник удалил, но сообщение цело!")
+                            Text("А в Гибриде — формы M3 из стекла")
                                 .font(.system(size: 13.5, weight: .medium))
                                 .foregroundStyle(colors.onSurface)
                             Spacer(minLength: 2)
@@ -527,26 +961,28 @@ private struct LGExpressiveStudioView: View {
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 9)
-                        .frame(maxWidth: 288, alignment: .leading)
+                        .frame(maxWidth: 292, alignment: .leading)
                         .background {
-                            let shape = LGVariableCornerRect(topLeft: r, topRight: R, bottomRight: R, bottomLeft: R)
-                            if isPureM3 {
+                            if model.usesGlassMaterial {
+                                LGNativeGlassSurface(
+                                    topLeft: r, topRight: R, bottomRight: R, bottomLeft: R,
+                                    interactive: false,
+                                    glassTint: nil
+                                )
+                            } else {
+                                let shape = LGVariableCornerRect(topLeft: r, topRight: R, bottomRight: R, bottomLeft: R)
                                 shape.fill(colors.surfaceContainerHigh)
                                     .overlay(shape.stroke(colors.outlineVariant.opacity(0.45), lineWidth: 1))
-                            } else {
-                                shape.fill(.ultraThinMaterial)
-                                    .overlay(shape.fill(colors.surfaceContainerHigh.opacity(model.glassDensity * 0.42)))
-                                    .overlay(shape.stroke(Color.white.opacity(palette.isDark ? 0.28 : 0.62), lineWidth: 0.9))
                             }
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
 
-                    // Outgoing M3 Expressive Tonal Container Bubble (primaryContainer + onPrimaryContainer)
+                    // Outgoing Bubble (Glass in LiquidGlass & Hybrid; Opaque primaryContainer in Material 3)
                     HStack(spacing: 8) {
-                        Text("Настоящий контейнер M3 Expressive")
+                        Text(model.isPureMaterial3 ? "Тональный контейнер M3" : "Стеклянный пузырь iOS 27")
                             .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(isPureGlass ? colors.onSurface : colors.onPrimaryContainer)
+                            .foregroundStyle(model.usesGlassMaterial ? colors.onSurface : colors.onPrimaryContainer)
 
                         Button {
                             hapticLight()
@@ -564,13 +1000,14 @@ private struct LGExpressiveStudioView: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .background {
-                        let outTail: CGFloat = model.expressiveAsymmetricCorners ? 6 : R
-                        let shape = LGVariableCornerRect(topLeft: R, topRight: R, bottomRight: outTail, bottomLeft: R)
-                        if isPureGlass {
-                            shape.fill(.ultraThinMaterial)
-                                .overlay(shape.fill(colors.primary.opacity(model.glassDensity * 0.30)))
-                                .overlay(shape.stroke(Color.white.opacity(0.45), lineWidth: 0.9))
+                        if model.usesGlassMaterial {
+                            LGNativeGlassSurface(
+                                topLeft: R, topRight: R, bottomRight: r, bottomLeft: R,
+                                interactive: false,
+                                glassTint: palette.primary.withAlphaComponent(CGFloat(model.glassDensity) * 0.30)
+                            )
                         } else {
+                            let shape = LGVariableCornerRect(topLeft: R, topRight: R, bottomRight: r, bottomLeft: R)
                             shape.fill(colors.primaryContainer)
                                 .overlay(shape.stroke(colors.outlineVariant.opacity(0.35), lineWidth: 1))
                         }
@@ -582,61 +1019,73 @@ private struct LGExpressiveStudioView: View {
             .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         }
         .padding(16)
-        .background(colors.surfaceContainerLow, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-        .animation(ExpressiveMotion.fastSpatial, value: model.expressiveAsymmetricCorners)
-        .animation(ExpressiveMotion.fastSpatial, value: model.bubbleCornerRadius)
-        .animation(ExpressiveMotion.fastEffects, value: model.visualModeRaw)
+        .background {
+            if model.usesGlassMaterial {
+                LGNativeGlassSurface(
+                    topLeft: 26, topRight: 26, bottomRight: 26, bottomLeft: 26,
+                    interactive: false,
+                    glassTint: nil
+                )
+            } else {
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                    .fill(colors.surfaceContainerLow)
+            }
+        }
     }
 
-    // MARK: - 3. Visual Engine Group (ExpressiveConnectedButtonGroup + ExpressiveSwitch + ExpressiveSlider)
+    // MARK: - 3. Visual Engine Group (Switches & Sliders adapt to Liquid Glass / Hybrid / M3!)
 
     private func visualEngineGroup(palette: LGMaterialYouPalette, colors: ExpressiveColors) -> some View {
-        VStack(spacing: 2) {
-            m3Tile(slot: .top, fill: colors.surfaceContainerLow) {
-                Toggle(isOn: $model.customUIEnabled) {
+        VStack(spacing: groupTileSpacing) {
+            adaptiveTile(slot: .top, palette: palette, colors: colors) {
+                adaptiveToggle(isOn: $model.customUIEnabled, palette: palette, colors: colors) {
                     rowLabel(
-                        title: "Кастомный интерфейс M3 × Glass",
-                        subtitle: "Включает тональные пузыри Material 3 и оптическое стекло",
+                        title: "Кастомный интерфейс чатов и списка",
+                        subtitle: "Применяет выбранный стиль к сообщениям и списку чатов",
                         colors: colors
                     )
                 }
-                .toggleStyle(.expressive)
             }
 
-            m3Tile(slot: .middle, fill: colors.surfaceContainerLow) {
+            adaptiveTile(slot: .middle, palette: palette, colors: colors) {
                 VStack(alignment: .leading, spacing: 12) {
                     rowLabel(
-                        title: "Режим рендеринга чата",
-                        subtitle: "Гибрид чередует стекло и M3 · Material 3 делает оба пузыря тональными",
+                        title: "Режим дизайна и контролов",
+                        subtitle: "Гибрид: формы M3 из стекла · Glass: всё в стекле · Material 3: тональный M3",
                         colors: colors
                     )
 
-                    ExpressiveConnectedButtonGroup(
-                        selection: $model.visualModeRaw,
-                        options: [
-                            .init(value: 0, label: "Гибрид", systemImage: "sparkles"),
-                            .init(value: 2, label: "Material 3", systemImage: "paintpalette.fill"),
-                            .init(value: 1, label: "Glass", systemImage: "drop.fill")
-                        ]
-                    )
+                    if model.isPureLiquidGlass {
+                        liquidGlassModePicker(palette: palette, colors: colors)
+                    } else {
+                        ExpressiveConnectedButtonGroup(
+                            selection: $model.visualModeRaw,
+                            options: [
+                                .init(value: 0, label: "Гибрид", systemImage: "sparkles"),
+                                .init(value: 2, label: "Material 3", systemImage: "paintpalette.fill"),
+                                .init(value: 1, label: "Glass", systemImage: "drop.fill")
+                            ]
+                        )
+                    }
                 }
             }
 
-            m3Tile(slot: .middle, fill: colors.surfaceContainerLow) {
-                Toggle(isOn: $model.expressiveAsymmetricCorners) {
-                    rowLabel(
-                        title: "Асимметричная группировка пузырей",
-                        subtitle: "Внешние углы \(Int(model.bubbleCornerRadius))pt и внутренние стыки 6pt как в Google Messages",
-                        colors: colors
-                    )
+            if model.usesM3Shapes {
+                adaptiveTile(slot: .middle, palette: palette, colors: colors) {
+                    adaptiveToggle(isOn: $model.expressiveAsymmetricCorners, palette: palette, colors: colors) {
+                        rowLabel(
+                            title: "Асимметричные углы пузырей M3",
+                            subtitle: "Внешние углы \(Int(model.bubbleCornerRadius))pt и внутренние стыки 6pt",
+                            colors: colors
+                        )
+                    }
                 }
-                .toggleStyle(.expressive)
             }
 
-            m3Tile(slot: .middle, fill: colors.surfaceContainerLow) {
+            adaptiveTile(slot: .middle, palette: palette, colors: colors) {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Text("Радиус пузырей (M3 Shape)")
+                        Text("Радиус скругления пузырей")
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(colors.onSurface)
                         Spacer()
@@ -644,25 +1093,24 @@ private struct LGExpressiveStudioView: View {
                             .font(.system(size: 13, weight: .bold, design: .monospaced))
                             .foregroundStyle(colors.primary)
                     }
-                    ExpressiveSlider(value: $model.bubbleCornerRadius, in: 14...28, step: 2)
+                    adaptiveSlider(value: $model.bubbleCornerRadius, in: 14...28, step: 2, palette: palette, colors: colors)
                 }
             }
 
-            m3Tile(slot: .middle, fill: colors.surfaceContainerLow) {
-                Toggle(isOn: $model.clearCrystalLens) {
+            adaptiveTile(slot: .middle, palette: palette, colors: colors) {
+                adaptiveToggle(isOn: $model.clearCrystalLens, palette: palette, colors: colors) {
                     rowLabel(
                         title: "Кристальная линза iOS 27 (.clear)",
-                        subtitle: "Чистое преломление UIGlassEffect без мутного матового блюра",
+                        subtitle: "Чистое оптическое преломление UIGlassEffect без матового блюра",
                         colors: colors
                     )
                 }
-                .toggleStyle(.expressive)
             }
 
-            m3Tile(slot: .bottom, fill: colors.surfaceContainerLow) {
+            adaptiveTile(slot: .bottom, palette: palette, colors: colors) {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Text("Плотность тона стекла")
+                        Text("Плотность оттенка стекла")
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(colors.onSurface)
                         Spacer()
@@ -670,32 +1118,82 @@ private struct LGExpressiveStudioView: View {
                             .font(.system(size: 13, weight: .bold, design: .monospaced))
                             .foregroundStyle(colors.primary)
                     }
-                    ExpressiveSlider(value: $model.glassDensity, in: 0.15...0.90)
+                    adaptiveSlider(value: $model.glassDensity, in: 0.15...0.90, palette: palette, colors: colors)
                 }
             }
+        }
+    }
+
+    private func liquidGlassModePicker(palette: LGMaterialYouPalette, colors: ExpressiveColors) -> some View {
+        let items: [(val: Int, title: String, icon: String)] = [
+            (0, "Гибрид", "sparkles"),
+            (2, "Material 3", "paintpalette.fill"),
+            (1, "Glass", "drop.fill")
+        ]
+        return HStack(spacing: 6) {
+            ForEach(items, id: \.val) { item in
+                let selected = (model.visualModeRaw == item.val)
+                Button {
+                    hapticLight()
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.72)) {
+                        model.visualModeRaw = item.val
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: item.icon)
+                            .font(.system(size: 12, weight: .bold))
+                        Text(item.title)
+                            .font(.system(size: 13, weight: .bold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(selected ? colors.primary : colors.onSurface.opacity(0.75))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 38)
+                    .background {
+                        if selected {
+                            LGNativeGlassSurface(
+                                topLeft: 19, topRight: 19, bottomRight: 19, bottomLeft: 19,
+                                interactive: true,
+                                glassTint: palette.primary.withAlphaComponent(0.24),
+                                outlineColor: UIColor(white: 1.0, alpha: 0.80)
+                            )
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(4)
+        .background {
+            LGNativeGlassSurface(
+                topLeft: 23, topRight: 23, bottomRight: 23, bottomLeft: 23,
+                interactive: false,
+                glassTint: UIColor(white: palette.isDark ? 0.8 : 0.2, alpha: 0.08)
+            )
         }
     }
 
     // MARK: - 4. OkLCh Material You Palette Group
 
     private func monetPaletteGroup(palette: LGMaterialYouPalette, colors: ExpressiveColors) -> some View {
-        VStack(spacing: 2) {
-            m3Tile(slot: .top, fill: colors.surfaceContainerLow) {
-                Toggle(isOn: $model.extractSeedFromWallpaper) {
+        VStack(spacing: groupTileSpacing) {
+            adaptiveTile(slot: .top, palette: palette, colors: colors) {
+                adaptiveToggle(isOn: $model.extractSeedFromWallpaper, palette: palette, colors: colors) {
                     rowLabel(
                         title: "Динамический Monet из обоев чата",
                         subtitle: "Автоматически строит OkLCh-палитру из доминантного тона обоев",
                         colors: colors
                     )
                 }
-                .toggleStyle(.expressive)
             }
 
-            m3Tile(slot: .middle, fill: colors.surfaceContainerLow) {
+            adaptiveTile(slot: .middle, palette: palette, colors: colors) {
                 VStack(alignment: .leading, spacing: 12) {
                     rowLabel(
-                        title: "Базовый оттенок Material 3 Seed",
-                        subtitle: "Активный акцент морфится в 12-лепестковый Cookie",
+                        title: "Базовый оттенок Seed",
+                        subtitle: model.isPureLiquidGlass
+                            ? "Оттенок преломления и стеклянных ползунков"
+                            : "Активный акцент морфится в 12-лепестковый Cookie",
                         colors: colors
                     )
 
@@ -710,7 +1208,7 @@ private struct LGExpressiveStudioView: View {
                                 }
                             } label: {
                                 ZStack {
-                                    if isSelected {
+                                    if isSelected && model.usesM3Shapes {
                                         ExpressiveMaterialShapes.cookie12Sided
                                             .fill(preset.color)
                                             .frame(width: 46, height: 46)
@@ -720,7 +1218,17 @@ private struct LGExpressiveStudioView: View {
                                     } else {
                                         Circle()
                                             .fill(preset.color)
-                                            .frame(width: 38, height: 38)
+                                            .frame(width: isSelected ? 44 : 36, height: isSelected ? 44 : 36)
+                                            .overlay {
+                                                if isSelected {
+                                                    Circle().stroke(Color.white, lineWidth: 2.5)
+                                                }
+                                            }
+                                        if isSelected {
+                                            Image(systemName: "checkmark")
+                                                .font(.system(size: 14, weight: .black))
+                                                .foregroundStyle(.white)
+                                        }
                                     }
                                 }
                                 .frame(maxWidth: .infinity)
@@ -730,7 +1238,6 @@ private struct LGExpressiveStudioView: View {
                         }
                     }
 
-                    // Live OkLCh tonal token preview bar
                     HStack(spacing: 4) {
                         tonalTokenSwatch("P", fill: colors.primary, fg: colors.onPrimary)
                         tonalTokenSwatch("PC", fill: colors.primaryContainer, fg: colors.onPrimaryContainer)
@@ -742,7 +1249,7 @@ private struct LGExpressiveStudioView: View {
                 }
             }
 
-            m3Tile(slot: .bottom, fill: colors.surfaceContainerLow) {
+            adaptiveTile(slot: .bottom, palette: palette, colors: colors) {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         Text("Насыщенность OkLCh Chroma")
@@ -753,7 +1260,7 @@ private struct LGExpressiveStudioView: View {
                             .font(.system(size: 13, weight: .bold, design: .monospaced))
                             .foregroundStyle(colors.primary)
                     }
-                    ExpressiveSlider(value: $model.chromaBoost, in: 0.60...1.50)
+                    adaptiveSlider(value: $model.chromaBoost, in: 0.60...1.50, palette: palette, colors: colors)
                 }
             }
         }
@@ -771,30 +1278,28 @@ private struct LGExpressiveStudioView: View {
     // MARK: - 5. MTProto Anti-Delete & SQLite Edit Vault Group
 
     private func privacyVaultGroup(palette: LGMaterialYouPalette, colors: ExpressiveColors) -> some View {
-        VStack(spacing: 2) {
-            m3Tile(slot: .top, fill: colors.surfaceContainerLow) {
-                Toggle(isOn: $model.antiDeleteEnabled) {
+        VStack(spacing: groupTileSpacing) {
+            adaptiveTile(slot: .top, palette: palette, colors: colors) {
+                adaptiveToggle(isOn: $model.antiDeleteEnabled, palette: palette, colors: colors) {
                     rowLabel(
                         title: "Сохранять удалённые (Anti-Delete)",
                         subtitle: "Перехват TL updateDeleteMessages без рассинхрона PTS очереди",
                         colors: colors
                     )
                 }
-                .toggleStyle(.expressive)
             }
 
-            m3Tile(slot: .middle, fill: colors.surfaceContainerLow) {
-                Toggle(isOn: $model.editHistoryEnabled) {
+            adaptiveTile(slot: .middle, palette: palette, colors: colors) {
+                adaptiveToggle(isOn: $model.editHistoryEnabled, palette: palette, colors: colors) {
                     rowLabel(
                         title: "История изменений (Anti-Edit)",
                         subtitle: "Запись всех ревизий текста в SQLite WAL + подсветка Diff",
                         colors: colors
                     )
                 }
-                .toggleStyle(.expressive)
             }
 
-            m3Tile(slot: .bottom, fill: colors.surfaceContainerLow) {
+            adaptiveTile(slot: .bottom, palette: palette, colors: colors) {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
@@ -815,19 +1320,22 @@ private struct LGExpressiveStudioView: View {
                             value: "\(model.savedDeletedCount)",
                             label: "Удалено",
                             fill: Color(uiColor: palette.errorContainer),
-                            fg: Color(uiColor: palette.onErrorContainer)
+                            fg: Color(uiColor: palette.onErrorContainer),
+                            palette: palette
                         )
                         statCard(
                             value: "\(model.trackedEditedCount)",
                             label: "Изменено",
                             fill: colors.tertiaryContainer,
-                            fg: colors.onTertiaryContainer
+                            fg: colors.onTertiaryContainer,
+                            palette: palette
                         )
                         statCard(
                             value: "\(model.totalRevisionsCount)",
                             label: "Версий",
                             fill: colors.secondaryContainer,
-                            fg: colors.onSecondaryContainer
+                            fg: colors.onSecondaryContainer,
+                            palette: palette
                         )
                     }
 
@@ -865,18 +1373,135 @@ private struct LGExpressiveStudioView: View {
         }
     }
 
-    private func statCard(value: String, label: String, fill: Color, fg: Color) -> some View {
+    // MARK: - Bottom Floating Action Toolbar (Liquid Glass Capsule vs ExpressiveUI M3 Vibrant Toolbar)
+
+    @ViewBuilder
+    private func bottomActionToolbar(palette: LGMaterialYouPalette, colors: ExpressiveColors) -> some View {
+        if model.usesGlassMaterial {
+            HStack(spacing: 10) {
+                HStack(spacing: 4) {
+                    glassToolbarIcon("clock.arrow.circlepath", colors: colors) {
+                        hapticLight()
+                        onOpenDemoHistory()
+                    }
+                    glassToolbarIcon("app.badge.sparkles", colors: colors) {
+                        hapticLight()
+                        onSwitchAppIcon { msg in
+                            Task { await snackbars.showSnackbar(LocalizedStringKey(msg)) }
+                        }
+                    }
+                    glassToolbarIcon("arrow.counterclockwise", colors: colors) {
+                        hapticMedium()
+                        LGConfig.sharedInstance().resetToDefaults()
+                        model.syncFromConfig()
+                        Task { await snackbars.showSnackbar("Настройки сброшены") }
+                    }
+                }
+                .padding(.horizontal, 10)
+                .frame(height: 56)
+                .background {
+                    let r: CGFloat = model.isHybridM3Glass ? 18 : 28
+                    LGNativeGlassSurface(
+                        topLeft: r, topRight: r, bottomRight: r, bottomLeft: r,
+                        interactive: true,
+                        glassTint: palette.primary.withAlphaComponent(0.16),
+                        outlineColor: UIColor(white: 1.0, alpha: 0.60)
+                    )
+                }
+
+                Button {
+                    hapticLight()
+                    onDismiss()
+                } label: {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 20, weight: .bold))
+                        .foregroundStyle(colors.primary)
+                        .frame(width: 56, height: 56)
+                        .background {
+                            let r: CGFloat = model.isHybridM3Glass ? 18 : 28
+                            LGNativeGlassSurface(
+                                topLeft: r, topRight: r, bottomRight: r, bottomLeft: r,
+                                interactive: true,
+                                glassTint: palette.primary.withAlphaComponent(0.28),
+                                outlineColor: UIColor(white: 1.0, alpha: 0.78)
+                            )
+                        }
+                }
+                .buttonStyle(.plain)
+            }
+        } else {
+            ExpressiveFloatingToolbar(
+                expanded: true,
+                variant: .vibrant,
+                fab: ExpressiveToolbarFAB(
+                    systemImage: "checkmark",
+                    label: "Готово",
+                    action: onDismiss
+                ),
+                items: [
+                    ExpressiveToolbarItem(
+                        systemImage: "clock.arrow.circlepath",
+                        label: "Демо правок"
+                    ) {
+                        hapticLight()
+                        onOpenDemoHistory()
+                    },
+                    ExpressiveToolbarItem(
+                        systemImage: "app.badge.sparkles",
+                        label: "Иконка приложения"
+                    ) {
+                        hapticLight()
+                        onSwitchAppIcon { msg in
+                            Task { await snackbars.showSnackbar(LocalizedStringKey(msg)) }
+                        }
+                    },
+                    ExpressiveToolbarItem(
+                        systemImage: "arrow.counterclockwise",
+                        label: "Сброс настроек"
+                    ) {
+                        hapticMedium()
+                        LGConfig.sharedInstance().resetToDefaults()
+                        model.syncFromConfig()
+                        Task { await snackbars.showSnackbar("Настройки M3 Expressive сброшены") }
+                    }
+                ]
+            )
+        }
+    }
+
+    private func glassToolbarIcon(_ systemName: String, colors: ExpressiveColors, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(colors.onSurface)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func statCard(value: String, label: String, fill: Color, fg: Color, palette: LGMaterialYouPalette) -> some View {
         VStack(spacing: 2) {
             Text(value)
                 .font(.system(size: 20, weight: .black, design: .rounded))
-                .foregroundStyle(fg)
+                .foregroundStyle(model.usesGlassMaterial ? Color(uiColor: palette.onSurface) : fg)
             Text(label)
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(fg.opacity(0.82))
+                .foregroundStyle((model.usesGlassMaterial ? Color(uiColor: palette.onSurfaceVariant) : fg).opacity(0.85))
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 10)
-        .background(fill, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background {
+            if model.usesGlassMaterial {
+                LGNativeGlassSurface(
+                    topLeft: 16, topRight: 16, bottomRight: 16, bottomLeft: 16,
+                    interactive: false,
+                    glassTint: nil
+                )
+            } else {
+                RoundedRectangle(cornerRadius: 16, style: .continuous).fill(fill)
+            }
+        }
     }
 
     private func rowLabel(title: String, subtitle: String, colors: ExpressiveColors) -> some View {
@@ -900,7 +1525,7 @@ private struct LGExpressiveStudioView: View {
     }
 }
 
-// MARK: - Material 3 Expressive Edit History Bottom Sheet View
+// MARK: - Material 3 / Liquid Glass Adaptive Edit History Bottom Sheet View
 
 private struct LGRevisionItem: Identifiable {
     let id: Int
@@ -969,6 +1594,9 @@ private struct LGExpressiveEditHistoryView: View {
     }
 
     var body: some View {
+        let cfg = LGConfig.sharedInstance()
+        let usesGlass = (cfg.visualMode.rawValue != 2)
+        let usesM3Shapes = (cfg.visualMode.rawValue != 1)
         let theme = LGM3ThemeSnapshot.resolve(isDark: colorScheme == .dark)
         let p = theme.palette
         let c = theme.expressive
@@ -976,12 +1604,24 @@ private struct LGExpressiveEditHistoryView: View {
         let list = items
 
         ZStack {
-            Color(uiColor: p.surface)
+            if usesGlass {
+                LinearGradient(
+                    colors: [
+                        c.primary.opacity(p.isDark ? 0.30 : 0.20),
+                        Color(uiColor: p.surface),
+                        c.tertiaryContainer.opacity(0.35)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
                 .ignoresSafeArea()
+            } else {
+                Color(uiColor: p.surface)
+                    .ignoresSafeArea()
+            }
 
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 16) {
-                    // Header
                     HStack(spacing: 14) {
                         ZStack {
                             ExpressiveMaterialShapes.cookie9Sided
@@ -1032,8 +1672,7 @@ private struct LGExpressiveEditHistoryView: View {
                     }
                     .padding(.bottom, 4)
 
-                    // Grouped M3 Expressive Revision Timeline
-                    VStack(spacing: 2) {
+                    VStack(spacing: usesM3Shapes ? 2 : 8) {
                         ForEach(Array(list.enumerated()), id: \.element.id) { idx, item in
                             let slot: LGM3TileSlot = {
                                 if list.count == 1 { return .single }
@@ -1042,7 +1681,7 @@ private struct LGExpressiveEditHistoryView: View {
                                 return .middle
                             }()
 
-                            revisionTile(item: item, slot: slot, palette: p, colors: c)
+                            revisionTile(item: item, slot: slot, usesGlass: usesGlass, usesM3Shapes: usesM3Shapes, palette: p, colors: c)
                         }
                     }
                 }
@@ -1058,10 +1697,13 @@ private struct LGExpressiveEditHistoryView: View {
     private func revisionTile(
         item: LGRevisionItem,
         slot: LGM3TileSlot,
+        usesGlass: Bool,
+        usesM3Shapes: Bool,
         palette: LGMaterialYouPalette,
         colors: ExpressiveColors
     ) -> some View {
         let removedWords = computeRemovedWords(old: item.previousText, new: item.text)
+        let r = slot.radii(useM3Asymmetric: usesM3Shapes)
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -1115,7 +1757,17 @@ private struct LGExpressiveEditHistoryView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(colors.surfaceContainerLow, in: slot.shape)
+        .background {
+            if usesGlass {
+                LGNativeGlassSurface(
+                    topLeft: r.tl, topRight: r.tr, bottomRight: r.br, bottomLeft: r.bl,
+                    interactive: false,
+                    glassTint: nil
+                )
+            } else {
+                slot.shape(useM3Asymmetric: true).fill(colors.surfaceContainerLow)
+            }
+        }
     }
 
     private func computeRemovedWords(old: String?, new: String) -> [String] {
@@ -1147,7 +1799,7 @@ private struct LGExpressiveEditHistoryView: View {
     }
 }
 
-// MARK: - Material 3 Expressive Launch Snackbar View
+// MARK: - Launch Snackbar View
 
 private struct LGLaunchSnackbarBanner: View {
     @Environment(\.colorScheme) private var colorScheme
@@ -1157,8 +1809,8 @@ private struct LGLaunchSnackbarBanner: View {
     var body: some View {
         let theme = LGM3ThemeSnapshot.resolve(isDark: colorScheme == .dark)
         ExpressiveSnackbar(
-            message: "LiquidGram M3 · Зажми вкладку «Настройки»",
-            actionLabel: "Студия",
+            message: "LiquidGram · Кнопка в Настройках под «Мой профиль»",
+            actionLabel: "Открыть",
             withDismissAction: true,
             action: onOpenStudio,
             onDismiss: onDismiss

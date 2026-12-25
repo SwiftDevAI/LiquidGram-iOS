@@ -1,4 +1,4 @@
-import Foundation
+import UIKit
 
 @objc(LGBubbleExtractedInfo)
 public final class LGBubbleExtractedInfo: NSObject {
@@ -35,6 +35,13 @@ public final class LGSwiftBridge: NSObject {
         return nil
     }
 
+    /// Extracts `CALayer` safely via KVC (works for both layer-backed and view-backed ASDisplayNodes).
+    private static func layerFromASNode(_ nodeObj: AnyObject) -> CALayer? {
+        let layerSel = NSSelectorFromString("layer")
+        guard nodeObj.responds(to: layerSel) else { return nil }
+        return nodeObj.value(forKey: "layer") as? CALayer
+    }
+
     /// Extracts `(peerKey, messageId)` from Postbox `MessageId` (`peerId: PeerId, namespace: Int32, id: Int32`).
     private static func parsePostboxMessageId(_ idObj: Any) -> (peerKey: String, msgId: Int32)? {
         var foundId: Int32?
@@ -52,7 +59,6 @@ public final class LGSwiftBridge: NSObject {
             }
         }
 
-        // Only track cloud messages (namespace == 0) with valid positive Int32 id
         if let mid = foundId, mid > 0, (foundNamespace == nil || foundNamespace == 0) {
             return (foundPeerDesc, mid)
         }
@@ -66,7 +72,6 @@ public final class LGSwiftBridge: NSObject {
 
         let mirror = Mirror(reflecting: unwrapped)
 
-        // Check if `unwrapped` itself is `Postbox.Message` (has `id: MessageId` and `text: String`)
         var idCandidate: Any?
         var textCandidate: String?
         var tsCandidate: Int32 = 0
@@ -104,7 +109,6 @@ public final class LGSwiftBridge: NSObject {
             return info
         }
 
-        // Otherwise traverse enum associated values / tuple elements / collection first element
         for child in mirror.children {
             if let hit = locatePostboxMessage(in: child.value, depth: depth + 1) {
                 return hit
@@ -115,7 +119,6 @@ public final class LGSwiftBridge: NSObject {
 
     @objc(extractMessageInfoFromNode:)
     public static func extractMessageInfo(fromNode node: AnyObject) -> LGBubbleExtractedInfo? {
-        // Fast path for Telegram-iOS: ChatMessageItemView.item -> ChatMessageItem.content -> Postbox.Message
         if let item = findChild(named: "item", in: node) {
             if let content = findChild(named: "content", in: item),
                let info = locatePostboxMessage(in: content) {
@@ -154,6 +157,8 @@ public final class LGSwiftBridge: NSObject {
             isOutgoing = true
         } else if desc.contains("incoming") {
             isOutgoing = false
+        } else if desc == "none" || desc.hasSuffix(".none") {
+            return -2
         } else {
             return -1
         }
@@ -163,5 +168,176 @@ public final class LGSwiftBridge: NSObject {
         if mergedTop { mask |= 2 }
         if mergedBottom { mask |= 4 }
         return mask
+    }
+
+    // MARK: - Bubble Subnode Accessors
+
+    @objc(extractBackgroundNodeFromBubbleNode:)
+    public static func extractBackgroundNode(fromBubbleNode bubbleNode: AnyObject?) -> AnyObject? {
+        guard let bubbleNode = bubbleNode else { return nil }
+        if let bg = findChild(named: "backgroundNode", in: bubbleNode) {
+            return bg as AnyObject
+        }
+        return nil
+    }
+
+    @objc(extractBackdropNodeFromBubbleNode:)
+    public static func extractBackdropNode(fromBubbleNode bubbleNode: AnyObject?) -> AnyObject? {
+        guard let bubbleNode = bubbleNode else { return nil }
+        if let bd = findChild(named: "backgroundWallpaperNode", in: bubbleNode) {
+            return bd as AnyObject
+        }
+        if let bd = findChild(named: "backdropNode", in: bubbleNode) {
+            return bd as AnyObject
+        }
+        return nil
+    }
+
+    @objc(extractShadowLayerFromBubbleNode:)
+    public static func extractShadowLayer(fromBubbleNode bubbleNode: AnyObject?) -> CALayer? {
+        guard let bubbleNode = bubbleNode,
+              let shadowObj = findChild(named: "shadowNode", in: bubbleNode) else {
+            return nil
+        }
+        return layerFromASNode(shadowObj as AnyObject)
+    }
+
+    // MARK: - Telegram Settings "Мой профиль" Anchor Finder (Settings v1 & Settings v2)
+
+    @objc(findMyProfileAnchorInSettingsNodeOrView:)
+    public static func findMyProfileAnchor(inSettingsNodeOrView target: AnyObject?) -> AnyObject? {
+        guard let target = target else { return nil }
+        let clsName = String(describing: type(of: target))
+
+        // Path A: Settings v1 — PeerInfoScreenNode (ASDisplayNode)
+        if clsName.contains("PeerInfoScreenNode") {
+            guard let isSettings = findChild(named: "isSettings", in: target) as? Bool, isSettings else {
+                return nil
+            }
+            if let state = findChild(named: "state", in: target),
+               let isEditing = findChild(named: "isEditing", in: state) as? Bool,
+               isEditing {
+                return nil
+            }
+            guard let regularSections = findChild(named: "regularSections", in: target) else {
+                return nil
+            }
+            let dictMirror = Mirror(reflecting: regularSections)
+            for entry in dictMirror.children {
+                let pairMirror = Mirror(reflecting: entry.value)
+                var keyDesc = ""
+                var valObj: AnyObject?
+                for pairChild in pairMirror.children {
+                    if pairChild.label == "key" || pairChild.label == ".0" {
+                        keyDesc = String(describing: pairChild.value)
+                    } else if pairChild.label == "value" || pairChild.label == ".1" {
+                        valObj = pairChild.value as AnyObject
+                    }
+                }
+                if keyDesc.contains("myProfile"), let sectionNode = valObj {
+                    return sectionNode
+                }
+            }
+            return nil
+        }
+
+        // Path B: Settings v2 — ProfileSectionStackView (UIView)
+        if clsName.contains("ProfileSectionStackView") {
+            guard let sectionViews = findChild(named: "sectionViews", in: target) else {
+                return nil
+            }
+            let dictMirror = Mirror(reflecting: sectionViews)
+            for entry in dictMirror.children {
+                let pairMirror = Mirror(reflecting: entry.value)
+                var keyStr = ""
+                var sectionViewsBox: Any?
+                for pairChild in pairMirror.children {
+                    if pairChild.label == "key" || pairChild.label == ".0" {
+                        keyStr = (pairChild.value as? String) ?? String(describing: pairChild.value)
+                    } else if pairChild.label == "value" || pairChild.label == ".1" {
+                        sectionViewsBox = pairChild.value
+                    }
+                }
+                guard let box = sectionViewsBox,
+                      let cardView = findChild(named: "card", in: box) as? UIView else {
+                    continue
+                }
+                // Check if section id is "settings.3" (SettingsSection.myProfile) or contains row.id == "myProfile"
+                if let rowsVal = findChild(named: "rows", in: cardView) {
+                    let rowsMirror = Mirror(reflecting: rowsVal)
+                    for rowChild in rowsMirror.children {
+                        if let rowId = findChild(named: "id", in: rowChild.value) as? String,
+                           rowId == "myProfile" {
+                            return cardView
+                        }
+                    }
+                } else if keyStr == "settings.3" {
+                    return cardView
+                }
+            }
+            return nil
+        }
+
+        return nil
+    }
+
+    // MARK: - ChatListItemNode Grouping & Layer Styling Helpers
+
+    @objc(extractChatListRowMaskFromItemNode:)
+    public static func extractChatListRowMask(fromItemNode chatListItemNode: AnyObject?) -> Int {
+        guard let node = chatListItemNode else { return -1 }
+
+        var isFirst = false
+        var isLast = false
+        var nextIsPinned = false
+        var isPinned = false
+
+        if let lp = findChild(named: "layoutParams", in: node) {
+            let lpMirror = Mirror(reflecting: lp)
+            for child in lpMirror.children {
+                switch child.label {
+                case "first", ".1":
+                    if let b = child.value as? Bool, b { isFirst = true }
+                case "last", ".2":
+                    if let b = child.value as? Bool, b { isLast = true }
+                case "firstWithHeader", ".3":
+                    if let b = child.value as? Bool, b { isFirst = true }
+                case "nextIsPinned", ".4":
+                    if let b = child.value as? Bool { nextIsPinned = b }
+                default:
+                    break
+                }
+            }
+        }
+
+        if let item = findChild(named: "item", in: node),
+           let indexVal = findChild(named: "index", in: item) {
+            let idxDesc = String(describing: indexVal)
+            if idxDesc.contains("pinningIndex: Optional(") ||
+               (idxDesc.contains("pinningIndex:") && !idxDesc.contains("pinningIndex: nil")) {
+                isPinned = true
+            }
+        }
+
+        var mask = 0
+        if isFirst { mask |= 1 }
+        if isLast { mask |= 2 }
+        if isPinned { mask |= 4 }
+        if nextIsPinned { mask |= 8 }
+        return mask
+    }
+
+    @objc(setChatListItemNativeChromeHidden:forItemNode:)
+    public static func setChatListItemNativeChromeHidden(_ hidden: Bool, forItemNode chatListItemNode: AnyObject?) {
+        guard let node = chatListItemNode else { return }
+        let targetOpacity: Float = hidden ? 0.0 : 1.0
+        if let bgNode = findChild(named: "backgroundNode", in: node),
+           let bgLayer = layerFromASNode(bgNode as AnyObject) {
+            bgLayer.opacity = targetOpacity
+        }
+        if let sepNode = findChild(named: "separatorNode", in: node),
+           let sepLayer = layerFromASNode(sepNode as AnyObject) {
+            sepLayer.opacity = targetOpacity
+        }
     }
 }

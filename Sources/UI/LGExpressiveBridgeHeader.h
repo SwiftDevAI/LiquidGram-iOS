@@ -4,5 +4,6 @@
 #import "../Core/LGConfig.h"
 #import "../Core/LGMessageVault.h"
 #import "../Theme/LGMaterialYouPalette.h"
+#import "../Theme/LGLiquidGlassView.h"
 
 #endif /* LGExpressiveBridgeHeader_h */
