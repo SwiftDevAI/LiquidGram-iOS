@@ -30,6 +30,7 @@ static const void *kLGGlassBgNativeCacheKey  = &kLGGlassBgNativeCacheKey;
 static const void *kLGGlassBgM3FillKey       = &kLGGlassBgM3FillKey;
 static const void *kLGGlassBgStampKey        = &kLGGlassBgStampKey;
 static const void *kLGLiquidLensPillKey      = &kLGLiquidLensPillKey;
+static const void *kLGLiquidLensStampKey     = &kLGLiquidLensStampKey;
 
 static NSHashTable *gMountedBubbleNodes      = nil;
 static NSHashTable *gMountedBgNodes          = nil;
@@ -46,6 +47,18 @@ static uint64_t gConfigGeneration            = 1;
 static __weak UIImage *gLastSampledWallpaperImage = nil;
 static Class gGlassBgViewClass               = Nil;
 static BOOL gIsMutatingGlassBgEffect         = NO;
+static BOOL gInStyleGlassBg                  = NO;
+
+/**
+ * UIKit throws NSInternalInconsistencyException if addSubview:/insertSubview: is called directly
+ * on a UIVisualEffectView instead of its contentView. Always route dynamic subview hosts through this helper!
+ */
+static inline UIView *lg_safeSubviewHost(UIView *view) {
+    if (view && [view isKindOfClass:[UIVisualEffectView class]]) {
+        return ((UIVisualEffectView *)view).contentView;
+    }
+    return view;
+}
 
 #pragma mark - Safe Swizzle Helpers (Zero CydiaSubstrate Dependency)
 
@@ -614,7 +627,7 @@ static void lg_scheduleSettingsSyncForPeerInfoNode(id peerInfoNode) {
 #pragma mark - 4. Full-App GlassBackgroundView & LiquidLensView Chrome Styling (Tab Bar, Nav Buttons, Search, Chat Input)
 
 static void lg_styleGlassBackgroundView(UIView *glassBgView) {
-    if (!glassBgView || ![NSThread isMainThread]) return;
+    if (!glassBgView || gInStyleGlassBg || ![NSThread isMainThread]) return;
 
     @synchronized (gMountedGlassBgViews) {
         [gMountedGlassBgViews addObject:glassBgView];
@@ -634,6 +647,7 @@ static void lg_styleGlassBackgroundView(UIView *glassBgView) {
 
     if (!cfg.customUIEnabled || ![LGSwiftBridge isGlassBackgroundVisible:glassBgView]) {
         m3Fill.hidden = YES;
+        objc_setAssociatedObject(glassBgView, kLGGlassBgStampKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
         return;
     }
 
@@ -645,6 +659,7 @@ static void lg_styleGlassBackgroundView(UIView *glassBgView) {
     CGFloat minSide = fmin(b.size.width, b.size.height);
     BOOL isPureGlass = (cfg.visualMode == LGVisualModeLiquidGlassFocus);
     BOOL isPureM3    = (cfg.visualMode == LGVisualModeMaterialYouFocus);
+    BOOL useClear    = isPureGlass || cfg.clearCrystalLens;
 
     // Shape rule:
     // - Liquid Glass: Full Apple continuous capsule (minSide * 0.5)
@@ -657,6 +672,24 @@ static void lg_styleGlassBackgroundView(UIView *glassBgView) {
         targetRadius = isCompactIconBtn ? fmin(14.0, minSide * 0.34) : fmin(18.0, minSide * 0.40);
     }
 
+    NSString *effectStamp = [NSString stringWithFormat:@"%llu_%ld_%d_%.1f_%.1f_%.2f_%ld",
+                             (unsigned long long)gConfigGeneration,
+                             (long)cfg.visualMode,
+                             (int)useClear,
+                             b.size.width,
+                             b.size.height,
+                             targetRadius,
+                             (long)glassBgView.traitCollection.userInterfaceStyle];
+    NSString *prevStamp = objc_getAssociatedObject(glassBgView, kLGGlassBgStampKey);
+    if ([effectStamp isEqualToString:prevStamp] && (isPureM3 || nativeView.effect != nil)) {
+        if (isPureM3 && m3Fill) {
+            m3Fill.frame = nativeView.bounds;
+        }
+        return;
+    }
+    objc_setAssociatedObject(glassBgView, kLGGlassBgStampKey, effectStamp, OBJC_ASSOCIATION_COPY_NONATOMIC);
+
+    gInStyleGlassBg = YES;
     LGMaterialYouPalette *palette = [LGMaterialYouPalette currentPaletteForTraitCollection:glassBgView.traitCollection];
 
     // IMPORTANT: Never set nativeView.hidden = YES (GlassBackgroundView.hitTest routes touches through nativeView!)
@@ -670,6 +703,7 @@ static void lg_styleGlassBackgroundView(UIView *glassBgView) {
                                           bottomRight:targetRadius
                                            bottomLeft:targetRadius];
 
+    UIView *safeContent = nativeView.contentView;
     if (isPureM3) {
         if (!m3Fill) {
             m3Fill = [[UIView alloc] initWithFrame:nativeView.bounds];
@@ -677,11 +711,11 @@ static void lg_styleGlassBackgroundView(UIView *glassBgView) {
             m3Fill.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
             m3Fill.layer.cornerCurve = kCACornerCurveContinuous;
             objc_setAssociatedObject(glassBgView, kLGGlassBgM3FillKey, m3Fill, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            [nativeView.contentView insertSubview:m3Fill atIndex:0];
-        } else if (m3Fill.superview != nativeView.contentView) {
-            [nativeView.contentView insertSubview:m3Fill atIndex:0];
+            [safeContent insertSubview:m3Fill atIndex:0];
+        } else if (m3Fill.superview != safeContent) {
+            [safeContent insertSubview:m3Fill atIndex:0];
         } else {
-            [nativeView.contentView sendSubviewToBack:m3Fill];
+            [safeContent sendSubviewToBack:m3Fill];
         }
         m3Fill.hidden = NO;
         m3Fill.frame = nativeView.bounds;
@@ -692,7 +726,6 @@ static void lg_styleGlassBackgroundView(UIView *glassBgView) {
     } else {
         m3Fill.hidden = YES;
 
-        BOOL useClear = isPureGlass || cfg.clearCrystalLens;
         UIColor *glassTint = isPureGlass
             ? nil
             : [palette.primary colorWithAlphaComponent:0.14 * fmin(fmax(cfg.glassBlurIntensity, 0.15), 0.90)];
@@ -700,21 +733,12 @@ static void lg_styleGlassBackgroundView(UIView *glassBgView) {
                                                                                      tintColor:glassTint
                                                                                    interactive:cfg.interactiveFlexGlass];
         if (desiredEffect) {
-            NSString *effectStamp = [NSString stringWithFormat:@"%llu_%ld_%d_%.2f_%ld",
-                                     (unsigned long long)gConfigGeneration,
-                                     (long)cfg.visualMode,
-                                     (int)useClear,
-                                     targetRadius,
-                                     (long)glassBgView.traitCollection.userInterfaceStyle];
-            NSString *prevStamp = objc_getAssociatedObject(glassBgView, kLGGlassBgStampKey);
-            if (![effectStamp isEqualToString:prevStamp] || nativeView.effect == nil) {
-                objc_setAssociatedObject(glassBgView, kLGGlassBgStampKey, effectStamp, OBJC_ASSOCIATION_COPY_NONATOMIC);
-                gIsMutatingGlassBgEffect = YES;
-                nativeView.effect = desiredEffect;
-                gIsMutatingGlassBgEffect = NO;
-            }
+            gIsMutatingGlassBgEffect = YES;
+            nativeView.effect = desiredEffect;
+            gIsMutatingGlassBgEffect = NO;
         }
     }
+    gInStyleGlassBg = NO;
 }
 
 static void lg_styleLiquidLensTabBarView(UIView *lensView) {
@@ -727,30 +751,74 @@ static void lg_styleLiquidLensTabBarView(UIView *lensView) {
     UIView *restingPill = [LGSwiftBridge extractRestingPillFromLiquidLensView:lensView];
     if (!restingPill) return;
 
+    // CRITICAL FIX: restingBackgroundView inside LiquidLensView IS a UIVisualEffectView!
+    // Subviews MUST be added to pillHost = lg_safeSubviewHost(restingPill) (its .contentView), NEVER to restingPill directly!
+    UIView *pillHost = lg_safeSubviewHost(restingPill);
+    if (!pillHost) return;
+
     UIView *m3ActivePill = objc_getAssociatedObject(restingPill, kLGLiquidLensPillKey);
     LGConfig *cfg = [LGConfig shared];
 
-    if (!cfg.customUIEnabled || cfg.visualMode == LGVisualModeLiquidGlassFocus) {
+    CGRect pb = restingPill.bounds;
+    if (pb.size.width < 4.0 || pb.size.height < 4.0) return;
+    CGFloat minSide = fmin(pb.size.width, pb.size.height);
+
+    if (!cfg.customUIEnabled) {
+        m3ActivePill.hidden = YES;
+        objc_setAssociatedObject(restingPill, kLGLiquidLensStampKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+        return;
+    }
+
+    BOOL isPureGlass = (cfg.visualMode == LGVisualModeLiquidGlassFocus);
+    BOOL isPureM3    = (cfg.visualMode == LGVisualModeMaterialYouFocus);
+    CGFloat pillRadius = isPureGlass ? (minSide * 0.5) : fmin(14.0, minSide * 0.42);
+
+    NSString *stamp = [NSString stringWithFormat:@"%llu_%ld_%.1f_%.1f_%ld",
+                       (unsigned long long)gConfigGeneration,
+                       (long)cfg.visualMode,
+                       pb.size.width,
+                       pb.size.height,
+                       (long)lensView.traitCollection.userInterfaceStyle];
+    NSString *prevStamp = objc_getAssociatedObject(restingPill, kLGLiquidLensStampKey);
+    if ([stamp isEqualToString:prevStamp]) {
+        if (m3ActivePill && !m3ActivePill.isHidden) {
+            m3ActivePill.frame = pillHost.bounds;
+        }
+        return;
+    }
+    objc_setAssociatedObject(restingPill, kLGLiquidLensStampKey, stamp, OBJC_ASSOCIATION_COPY_NONATOMIC);
+
+    restingPill.layer.mask = nil;
+    restingPill.layer.cornerCurve = kCACornerCurveContinuous;
+    restingPill.layer.cornerRadius = pillRadius;
+    [LGLiquidGlassView applyCornerConfigurationToView:restingPill
+                                              topLeft:pillRadius
+                                             topRight:pillRadius
+                                          bottomRight:pillRadius
+                                           bottomLeft:pillRadius];
+
+    if (isPureGlass) {
         // Pure Liquid Glass mode: keep Apple/Telegram's crystal resting lens untouched
         m3ActivePill.hidden = YES;
         return;
     }
 
     if (!m3ActivePill) {
-        m3ActivePill = [[UIView alloc] initWithFrame:restingPill.bounds];
+        m3ActivePill = [[UIView alloc] initWithFrame:pillHost.bounds];
         m3ActivePill.userInteractionEnabled = NO;
         m3ActivePill.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         m3ActivePill.layer.cornerCurve = kCACornerCurveContinuous;
         objc_setAssociatedObject(restingPill, kLGLiquidLensPillKey, m3ActivePill, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [restingPill insertSubview:m3ActivePill atIndex:0];
+        [pillHost insertSubview:m3ActivePill atIndex:0];
+    } else if (m3ActivePill.superview != pillHost) {
+        [pillHost insertSubview:m3ActivePill atIndex:0];
     }
 
     LGMaterialYouPalette *p = [LGMaterialYouPalette currentPaletteForTraitCollection:lensView.traitCollection];
-    BOOL isPureM3 = (cfg.visualMode == LGVisualModeMaterialYouFocus);
 
     m3ActivePill.hidden = NO;
-    m3ActivePill.frame = restingPill.bounds;
-    m3ActivePill.layer.cornerRadius = fmin(14.0, fmin(restingPill.bounds.size.width, restingPill.bounds.size.height) * 0.42);
+    m3ActivePill.frame = pillHost.bounds;
+    m3ActivePill.layer.cornerRadius = pillRadius;
     if (isPureM3) {
         m3ActivePill.backgroundColor = p.secondaryContainer;
         m3ActivePill.layer.borderWidth = 0.0;
@@ -860,25 +928,26 @@ static void lg_styleAmbientBackdropHost(UIView *hostView) {
         return;
     }
 
+    UIView *safeAmbientHost = lg_safeSubviewHost(hostView);
     if (!ambient) {
-        ambient = [[LGChatListAmbientView alloc] initWithFrame:hostView.bounds];
+        ambient = [[LGChatListAmbientView alloc] initWithFrame:safeAmbientHost.bounds];
         ambient.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         objc_setAssociatedObject(hostView, kLGChatListAmbientKey, ambient, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [hostView insertSubview:ambient atIndex:0];
-    } else if (ambient.superview != hostView) {
-        [hostView insertSubview:ambient atIndex:0];
+        [safeAmbientHost insertSubview:ambient atIndex:0];
+    } else if (ambient.superview != safeAmbientHost) {
+        [safeAmbientHost insertSubview:ambient atIndex:0];
     } else {
-        [hostView sendSubviewToBack:ambient];
+        [safeAmbientHost sendSubviewToBack:ambient];
     }
 
     ambient.hidden = NO;
-    if (!CGRectEqualToRect(ambient.frame, hostView.bounds)) {
-        ambient.frame = hostView.bounds;
+    if (!CGRectEqualToRect(ambient.frame, safeAmbientHost.bounds)) {
+        ambient.frame = safeAmbientHost.bounds;
     }
 
     // Clear solid container backgrounds (and narrow margin strips on ItemListController) so glass cards refract Monet orbs!
     hostView.backgroundColor = [UIColor clearColor];
-    for (UIView *sub in hostView.subviews) {
+    for (UIView *sub in safeAmbientHost.subviews) {
         if (sub == ambient) continue;
         if (sub.bounds.size.height > hostView.bounds.size.height * 0.6) {
             sub.backgroundColor = [UIColor clearColor];
@@ -923,16 +992,19 @@ static void lg_styleSettingsSectionCardView(id cardNodeOrView, UIView *cardView)
     BOOL isPureM3    = (cfg.visualMode == LGVisualModeMaterialYouFocus);
     LGSurfaceRole role = isPureM3 ? LGSurfaceRoleMaterialTonal : LGSurfaceRoleLiquidChrome;
 
+    UIView *safeCardHost = lg_safeSubviewHost(cardView);
     if (!card) {
         card = [[LGLiquidGlassView alloc] initWithRole:role cornerRadius:24.0 interactive:NO];
         card.userInteractionEnabled = NO;
         objc_setAssociatedObject(cardView, kLGChatListCardKey, card, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [cardView insertSubview:card atIndex:0];
+        [safeCardHost insertSubview:card atIndex:0];
+    } else if (card.superview != safeCardHost) {
+        [safeCardHost insertSubview:card atIndex:0];
     } else {
-        [cardView sendSubviewToBack:card];
+        [safeCardHost sendSubviewToBack:card];
     }
 
-    CGRect targetFrame = cardView.bounds;
+    CGRect targetFrame = safeCardHost.bounds;
     card.hidden = NO;
     if (!CGRectEqualToRect(card.frame, targetFrame)) {
         card.frame = targetFrame;
@@ -1035,18 +1107,21 @@ static void lg_styleGenericListRowNode(id itemNode, UIView *itemView, BOOL allow
     BOOL isPureM3    = (cfg.visualMode == LGVisualModeMaterialYouFocus);
     LGSurfaceRole role = isPureM3 ? LGSurfaceRoleMaterialTonal : LGSurfaceRoleLiquidChrome;
 
+    UIView *safeItemHost = lg_safeSubviewHost(itemView);
     if (!card) {
         card = [[LGLiquidGlassView alloc] initWithRole:role cornerRadius:20.0 interactive:NO];
         card.userInteractionEnabled = NO;
         objc_setAssociatedObject(itemView, kLGChatListCardKey, card, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [itemView insertSubview:card atIndex:0];
+        [safeItemHost insertSubview:card atIndex:0];
+    } else if (card.superview != safeItemHost) {
+        [safeItemHost insertSubview:card atIndex:0];
     } else {
-        [itemView sendSubviewToBack:card];
+        [safeItemHost sendSubviewToBack:card];
     }
 
     CGFloat hInset = (myFrame.origin.x >= 8.0) ? 0.0 : 10.0;
     CGFloat vInset = isPureGlass ? 2.0 : 1.0;
-    CGRect targetFrame = CGRectInset(itemView.bounds, hInset, vInset);
+    CGRect targetFrame = CGRectInset(safeItemHost.bounds, hInset, vInset);
     card.hidden = NO;
     if (!CGRectEqualToRect(card.frame, targetFrame)) {
         card.frame = targetFrame;
@@ -1088,7 +1163,7 @@ static void lg_styleGenericListRowNode(id itemNode, UIView *itemView, BOOL allow
             }
         }
         [card refreshAppearance];
-        lg_tintEmbeddedControlsInView(itemView, p, isPureGlass);
+        lg_tintEmbeddedControlsInView(safeItemHost, p, isPureGlass);
 
         if (allowNeighborRefresh) {
             if (aboveNeighbor) {
@@ -1133,17 +1208,20 @@ static void lg_styleChatListItemNode(id itemNode, UIView *itemView) {
     BOOL isPureM3    = (cfg.visualMode == LGVisualModeMaterialYouFocus);
     LGSurfaceRole role = isPureM3 ? LGSurfaceRoleMaterialTonal : LGSurfaceRoleLiquidChrome;
 
+    UIView *safeItemHost = lg_safeSubviewHost(itemView);
     if (!card) {
         card = [[LGLiquidGlassView alloc] initWithRole:role cornerRadius:20.0 interactive:NO];
         card.userInteractionEnabled = NO;
         objc_setAssociatedObject(itemView, kLGChatListCardKey, card, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [itemView insertSubview:card atIndex:0];
+        [safeItemHost insertSubview:card atIndex:0];
+    } else if (card.superview != safeItemHost) {
+        [safeItemHost insertSubview:card atIndex:0];
     } else {
-        [itemView sendSubviewToBack:card];
+        [safeItemHost sendSubviewToBack:card];
     }
 
     CGFloat vInset = isPureGlass ? 2.5 : 1.2;
-    CGRect targetFrame = CGRectInset(itemView.bounds, 8.0, vInset);
+    CGRect targetFrame = CGRectInset(safeItemHost.bounds, 8.0, vInset);
     card.hidden = NO;
     if (!CGRectEqualToRect(card.frame, targetFrame)) {
         card.frame = targetFrame;
@@ -1211,17 +1289,18 @@ static void lg_styleChatBubbleBackgroundNode(id bgNode, UIView *bgView) {
         }
     }
 
+    UIView *safeBgHost = lg_safeSubviewHost(bgView);
     LGLiquidGlassView *glass = objc_getAssociatedObject(bgView, kLGGlassOverlayKey);
 
     if (![LGConfig shared].customUIEnabled) {
         glass.hidden = YES;
-        for (UIView *sub in bgView.subviews) {
+        for (UIView *sub in safeBgHost.subviews) {
             if (sub != glass) {
                 sub.hidden = NO;
                 sub.alpha = 1.0;
             }
         }
-        for (CALayer *sublayer in bgView.layer.sublayers) {
+        for (CALayer *sublayer in safeBgHost.layer.sublayers) {
             if (glass == nil || sublayer != glass.layer) {
                 sublayer.opacity = 1.0f;
             }
@@ -1251,26 +1330,26 @@ static void lg_styleChatBubbleBackgroundNode(id bgNode, UIView *bgView) {
         glass.userInteractionEnabled = NO;
         glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         objc_setAssociatedObject(bgView, kLGGlassOverlayKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [bgView addSubview:glass];
+        [safeBgHost addSubview:glass];
     }
 
-    for (UIView *sub in bgView.subviews) {
+    for (UIView *sub in safeBgHost.subviews) {
         if (sub != glass) {
             sub.hidden = YES;
         }
     }
-    for (CALayer *sublayer in bgView.layer.sublayers) {
+    for (CALayer *sublayer in safeBgHost.layer.sublayers) {
         if (sublayer != glass.layer) {
             sublayer.opacity = 0.0f;
         }
     }
 
-    CGRect targetFrame = bgView.bounds;
+    CGRect targetFrame = safeBgHost.bounds;
     glass.hidden = NO;
     if (!CGRectEqualToRect(glass.frame, targetFrame)) {
         glass.frame = targetFrame;
     }
-    [bgView bringSubviewToFront:glass];
+    [safeBgHost bringSubviewToFront:glass];
 
     NSString *stamp = [NSString stringWithFormat:@"%llu_%ld_%ld_%d_%.1f_%.1f_%ld",
                        (unsigned long long)gConfigGeneration,
@@ -1382,13 +1461,14 @@ static void lg_decorateBubbleItemNode(id bubbleNode, UIView *bubbleView) {
         return;
     }
 
+    UIView *safeBubbleHost = lg_safeSubviewHost(bubbleView);
     if (!badge) {
         badge = [[LGBubbleStatusBadgeView alloc] initWithFrame:CGRectZero];
         [badge addTarget:[LGInteractionCoordinator class]
                   action:@selector(handleBadgeTap:)
         forControlEvents:UIControlEventTouchUpInside];
         objc_setAssociatedObject(bubbleView, kLGBubbleBadgeKey, badge, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [bubbleView addSubview:badge];
+        [safeBubbleHost addSubview:badge];
     }
 
     badge.hidden = NO;
@@ -1397,11 +1477,11 @@ static void lg_decorateBubbleItemNode(id bubbleNode, UIView *bubbleView) {
     objc_setAssociatedObject(badge, kLGBubbleTextCacheKey, info.text, OBJC_ASSOCIATION_COPY_NONATOMIC);
     [badge configureWithDeleted:isDel editCount:edits];
     CGSize sz = [badge intrinsicBadgeSize];
-    badge.frame = CGRectMake(fmax(12.0, bubbleView.bounds.size.width - sz.width - 18.0),
+    badge.frame = CGRectMake(fmax(12.0, safeBubbleHost.bounds.size.width - sz.width - 18.0),
                              2.0,
                              sz.width,
                              sz.height);
-    [bubbleView bringSubviewToFront:badge];
+    [safeBubbleHost bringSubviewToFront:badge];
 }
 
 static void lg_refreshAllMountedSurfaces(void) {
