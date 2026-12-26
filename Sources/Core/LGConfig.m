@@ -46,7 +46,8 @@ NSNotificationName const LGMessageVaultDidUpdateNotification = @"com.liquidgram.
             @"LG_materialChromaBoost": @(1.10),
             @"LG_extractSeedFromWallpaper": @YES,
             @"LG_seedColorHex": @"#6750A4",
-            @"LG_bubbleCornerRadius": @(24.0)
+            @"LG_bubbleCornerRadius": @(24.0),
+            @"LG_interfaceRoundness": @(0.75)
         }];
     }
     return self;
@@ -79,6 +80,7 @@ LG_FLOAT_PROP(glassBlurIntensity, setGlassBlurIntensity, @"LG_glassBlurIntensity
 LG_FLOAT_PROP(specularRimIntensity, setSpecularRimIntensity, @"LG_specularRimIntensity")
 LG_FLOAT_PROP(materialChromaBoost, setMaterialChromaBoost, @"LG_materialChromaBoost")
 LG_FLOAT_PROP(bubbleCornerRadius, setBubbleCornerRadius, @"LG_bubbleCornerRadius")
+LG_FLOAT_PROP(interfaceRoundness, setInterfaceRoundness, @"LG_interfaceRoundness")
 
 - (LGVisualMode)visualMode {
     return (LGVisualMode)[self.defaults integerForKey:@"LG_visualMode"];
@@ -131,7 +133,8 @@ LG_FLOAT_PROP(bubbleCornerRadius, setBubbleCornerRadius, @"LG_bubbleCornerRadius
         @"LG_customUIEnabled", @"LG_visualMode", @"LG_expressiveAsymmetricCorners",
         @"LG_clearCrystalLens", @"LG_interactiveFlexGlass", @"LG_glassBlurIntensity",
         @"LG_specularRimIntensity", @"LG_materialChromaBoost",
-        @"LG_extractSeedFromWallpaper", @"LG_seedColorHex", @"LG_bubbleCornerRadius"
+        @"LG_extractSeedFromWallpaper", @"LG_seedColorHex", @"LG_bubbleCornerRadius",
+        @"LG_interfaceRoundness"
     ];
     for (NSString *k in keys) {
         [self.defaults removeObjectForKey:k];

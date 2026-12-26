@@ -299,8 +299,10 @@ static void lg_installMTProtoHooks(BOOL allowClassScan) {
     BOOL customUI = cfg.customUIEnabled;
     BOOL isM3 = customUI && (cfg.visualMode == LGVisualModeMaterialYouFocus);
     BOOL isGlass = !customUI || (cfg.visualMode == LGVisualModeLiquidGlassFocus);
+    CGFloat roundT = fmin(fmax(cfg.interfaceRoundness, 0.0), 1.0);
 
-    CGFloat effectiveRadius = isGlass ? baseRadius : (isM3 ? 24.0 : 20.0);
+    CGFloat maxR = fmin(26.0, fmax(baseRadius, 24.0));
+    CGFloat effectiveRadius = !customUI ? baseRadius : (8.0 + (maxR - 8.0) * roundT);
 
     _surfaceView.role = isM3 ? LGSurfaceRoleMaterialTonal : LGSurfaceRoleLiquidChrome;
     _surfaceView.cornerRadius = effectiveRadius;
@@ -317,7 +319,7 @@ static void lg_installMTProtoHooks(BOOL allowClassScan) {
     [_surfaceView refreshAppearance];
 
     _iconBadge.backgroundColor = p.primary;
-    _iconBadge.layer.cornerRadius = isGlass ? 15.0 : 9.0;
+    _iconBadge.layer.cornerRadius = !customUI ? 15.0 : (6.0 + 9.0 * roundT);
     _iconGlyph.tintColor = p.onPrimary;
     _titleLabel.textColor = p.onSurface;
 
@@ -660,17 +662,13 @@ static void lg_styleGlassBackgroundView(UIView *glassBgView) {
     BOOL isPureGlass = (cfg.visualMode == LGVisualModeLiquidGlassFocus);
     BOOL isPureM3    = (cfg.visualMode == LGVisualModeMaterialYouFocus);
     BOOL useClear    = isPureGlass || cfg.clearCrystalLens;
+    CGFloat roundT   = fmin(fmax(cfg.interfaceRoundness, 0.0), 1.0);
 
-    // Shape rule:
-    // - Liquid Glass: Full Apple continuous capsule (minSide * 0.5)
-    // - Hybrid & Material 3: Genuine Material 3 Expressive squircle/container radii (14pt icon buttons / 18pt bars & tab bar)
-    CGFloat targetRadius = 0.0;
-    if (isPureGlass) {
-        targetRadius = minSide * 0.5;
-    } else {
-        BOOL isCompactIconBtn = (fabs(b.size.width - b.size.height) <= 8.0 && minSide <= 58.0);
-        targetRadius = isCompactIconBtn ? fmin(14.0, minSide * 0.34) : fmin(18.0, minSide * 0.40);
-    }
+    // Smoothly interpolate button/bar radius from crisp square (0%) to 100% round circle/capsule (100%)
+    BOOL isCompactIconBtn = (fabs(b.size.width - b.size.height) <= 8.0 && minSide <= 58.0);
+    CGFloat minR = isCompactIconBtn ? 8.0 : 10.0;
+    CGFloat maxR = minSide * 0.5;
+    CGFloat targetRadius = minR + (maxR - minR) * roundT;
 
     NSString *effectStamp = [NSString stringWithFormat:@"%llu_%ld_%d_%.1f_%.1f_%.2f_%ld",
                              (unsigned long long)gConfigGeneration,
@@ -771,13 +769,17 @@ static void lg_styleLiquidLensTabBarView(UIView *lensView) {
 
     BOOL isPureGlass = (cfg.visualMode == LGVisualModeLiquidGlassFocus);
     BOOL isPureM3    = (cfg.visualMode == LGVisualModeMaterialYouFocus);
-    CGFloat pillRadius = isPureGlass ? (minSide * 0.5) : fmin(14.0, minSide * 0.42);
+    CGFloat roundT   = fmin(fmax(cfg.interfaceRoundness, 0.0), 1.0);
+    CGFloat minPillR = 8.0;
+    CGFloat maxPillR = minSide * 0.5;
+    CGFloat pillRadius = minPillR + (maxPillR - minPillR) * roundT;
 
-    NSString *stamp = [NSString stringWithFormat:@"%llu_%ld_%.1f_%.1f_%ld",
+    NSString *stamp = [NSString stringWithFormat:@"%llu_%ld_%.1f_%.1f_%.2f_%ld",
                        (unsigned long long)gConfigGeneration,
                        (long)cfg.visualMode,
                        pb.size.width,
                        pb.size.height,
+                       pillRadius,
                        (long)lensView.traitCollection.userInterfaceStyle];
     NSString *prevStamp = objc_getAssociatedObject(restingPill, kLGLiquidLensStampKey);
     if ([stamp isEqualToString:prevStamp]) {
@@ -1011,11 +1013,14 @@ static void lg_styleSettingsSectionCardView(id cardNodeOrView, UIView *cardView)
     }
 
     CGFloat h = targetFrame.size.height;
-    CGFloat radius = isPureGlass ? fmin(26.0, h * 0.5) : (isPureM3 ? 24.0 : 20.0);
+    CGFloat roundT = fmin(fmax(cfg.interfaceRoundness, 0.0), 1.0);
+    CGFloat maxCardR = fmin(26.0, h * 0.5);
+    CGFloat radius = 8.0 + (maxCardR - 8.0) * roundT;
 
-    NSString *stamp = [NSString stringWithFormat:@"sec_%llu_%ld_%.1f_%.1f_%ld",
+    NSString *stamp = [NSString stringWithFormat:@"sec_%llu_%ld_%.2f_%.1f_%.1f_%ld",
                        (unsigned long long)gConfigGeneration,
                        (long)cfg.visualMode,
+                       radius,
                        targetFrame.size.width,
                        h,
                        (long)cardView.traitCollection.userInterfaceStyle];
@@ -1034,7 +1039,7 @@ static void lg_styleSettingsSectionCardView(id cardNodeOrView, UIView *cardView)
             card.customGlassTint = nil;
             card.customOutlineColor = [UIColor colorWithWhite:1.0 alpha:(p.isDark ? 0.24 : 0.52)];
         } else {
-            // Hybrid: Material 3 20pt card geometry + real Liquid Glass material
+            // Hybrid: M3 card geometry scaled by interfaceRoundness + real Liquid Glass material
             card.customTonalFill = nil;
             card.customGlassTint = [p.surfaceContainerHigh colorWithAlphaComponent:0.14 * cfg.glassBlurIntensity];
             card.customOutlineColor = [UIColor colorWithWhite:1.0 alpha:(p.isDark ? 0.26 : 0.54)];
@@ -1127,11 +1132,17 @@ static void lg_styleGenericListRowNode(id itemNode, UIView *itemView, BOOL allow
         card.frame = targetFrame;
     }
 
+    CGFloat roundT = fmin(fmax(cfg.interfaceRoundness, 0.0), 1.0);
+    CGFloat maxRowR = fmin(26.0, targetFrame.size.height * 0.5);
+    CGFloat outerR = 8.0 + (maxRowR - 8.0) * roundT;
+    CGFloat innerR = 4.0 + 6.0 * roundT;
+
     NSInteger slotMask = (hasAbove ? 1 : 0) | (hasBelow ? 2 : 0);
-    NSString *stamp = [NSString stringWithFormat:@"row_%llu_%ld_%ld_%.1f_%.1f_%ld",
+    NSString *stamp = [NSString stringWithFormat:@"row_%llu_%ld_%ld_%.2f_%.1f_%.1f_%ld",
                        (unsigned long long)gConfigGeneration,
                        (long)cfg.visualMode,
                        (long)slotMask,
+                       roundT,
                        targetFrame.size.width,
                        targetFrame.size.height,
                        (long)itemView.traitCollection.userInterfaceStyle];
@@ -1142,13 +1153,11 @@ static void lg_styleGenericListRowNode(id itemNode, UIView *itemView, BOOL allow
         card.role = role;
 
         if (isPureGlass) {
-            card.cornerRadius = fmin(22.0, targetFrame.size.height * 0.46);
+            card.cornerRadius = outerR;
             card.customTonalFill = nil;
             card.customGlassTint = nil;
             card.customOutlineColor = [UIColor colorWithWhite:1.0 alpha:(p.isDark ? 0.22 : 0.50)];
         } else {
-            CGFloat outerR = 22.0;
-            CGFloat innerR = 6.0;
             CGFloat topR = hasAbove ? innerR : outerR;
             CGFloat botR = hasBelow ? innerR : outerR;
             [card setCornerRadiiTopLeft:topR topRight:topR bottomRight:botR bottomLeft:botR];
@@ -1227,10 +1236,16 @@ static void lg_styleChatListItemNode(id itemNode, UIView *itemView) {
         card.frame = targetFrame;
     }
 
-    NSString *stamp = [NSString stringWithFormat:@"%llu_%ld_%ld_%.1f_%.1f_%ld",
+    CGFloat roundT = fmin(fmax(cfg.interfaceRoundness, 0.0), 1.0);
+    CGFloat maxRowR = fmin(28.0, targetFrame.size.height * 0.46);
+    CGFloat outerR = 8.0 + (maxRowR - 8.0) * roundT;
+    CGFloat innerR = 4.0 + 6.0 * roundT;
+
+    NSString *stamp = [NSString stringWithFormat:@"%llu_%ld_%ld_%.2f_%.1f_%.1f_%ld",
                        (unsigned long long)gConfigGeneration,
                        (long)cfg.visualMode,
                        (long)rowMask,
+                       roundT,
                        targetFrame.size.width,
                        targetFrame.size.height,
                        (long)itemView.traitCollection.userInterfaceStyle];
@@ -1241,15 +1256,13 @@ static void lg_styleChatListItemNode(id itemNode, UIView *itemView) {
         card.role = role;
 
         if (isPureGlass) {
-            card.cornerRadius = 20.0;
+            card.cornerRadius = outerR;
             card.customTonalFill = nil;
             card.customGlassTint = isPinned
                 ? [p.primary colorWithAlphaComponent:0.16 * cfg.glassBlurIntensity]
                 : nil;
             card.customOutlineColor = [UIColor colorWithWhite:1.0 alpha:(p.isDark ? 0.22 : 0.50)];
         } else {
-            CGFloat outerR = 22.0;
-            CGFloat innerR = 6.0;
             CGFloat topR = isFirst ? outerR : innerR;
             CGFloat botR = (isLast || (isPinned && !nextIsPinned)) ? outerR : innerR;
             [card setCornerRadiiTopLeft:topR topRight:topR bottomRight:botR bottomLeft:botR];

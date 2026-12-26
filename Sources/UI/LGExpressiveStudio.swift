@@ -497,12 +497,13 @@ private enum LGM3TileSlot {
     case middle
     case bottom
 
-    func radii(useM3Asymmetric: Bool) -> (tl: CGFloat, tr: CGFloat, br: CGFloat, bl: CGFloat) {
+    func radii(useM3Asymmetric: Bool, roundness: CGFloat = 0.75) -> (tl: CGFloat, tr: CGFloat, br: CGFloat, bl: CGFloat) {
+        let t = min(max(roundness, 0.0), 1.0)
+        let outer: CGFloat = 10.0 + 18.0 * t
         if !useM3Asymmetric {
-            return (22, 22, 22, 22)
+            return (outer, outer, outer, outer)
         }
-        let outer: CGFloat = 24
-        let inner: CGFloat = 6
+        let inner: CGFloat = 4.0 + 6.0 * t
         switch self {
         case .single: return (outer, outer, outer, outer)
         case .top:    return (outer, outer, inner, inner)
@@ -511,8 +512,8 @@ private enum LGM3TileSlot {
         }
     }
 
-    func shape(useM3Asymmetric: Bool = true) -> LGVariableCornerRect {
-        let r = radii(useM3Asymmetric: useM3Asymmetric)
+    func shape(useM3Asymmetric: Bool = true, roundness: CGFloat = 0.75) -> LGVariableCornerRect {
+        let r = radii(useM3Asymmetric: useM3Asymmetric, roundness: roundness)
         return LGVariableCornerRect(topLeft: r.tl, topRight: r.tr, bottomRight: r.br, bottomLeft: r.bl)
     }
 }
@@ -593,6 +594,9 @@ private final class LGStudioViewModel: ObservableObject {
     @Published var bubbleCornerRadius: Double {
         didSet { if !isSyncing { LGConfig.sharedInstance().bubbleCornerRadius = CGFloat(bubbleCornerRadius) } }
     }
+    @Published var interfaceRoundness: Double {
+        didSet { if !isSyncing { LGConfig.sharedInstance().interfaceRoundness = CGFloat(interfaceRoundness) } }
+    }
     @Published var glassDensity: Double {
         didSet { if !isSyncing { LGConfig.sharedInstance().glassBlurIntensity = CGFloat(glassDensity) } }
     }
@@ -616,6 +620,13 @@ private final class LGStudioViewModel: ObservableObject {
     var usesGlassMaterial: Bool { visualModeRaw == 0 || visualModeRaw == 1 }
     var usesM3Shapes: Bool { visualModeRaw == 0 || visualModeRaw == 2 }
 
+    var interfaceRoundnessLabel: String {
+        if interfaceRoundness < 0.22 { return "Квадратные" }
+        if interfaceRoundness < 0.58 { return "Сквиркл" }
+        if interfaceRoundness < 0.88 { return "Мягкие" }
+        return "Круглые"
+    }
+
     init() {
         let cfg = LGConfig.sharedInstance()
         self.customUIEnabled = cfg.customUIEnabled
@@ -628,6 +639,7 @@ private final class LGStudioViewModel: ObservableObject {
         self.seedColorHex = cfg.seedColorHex.uppercased()
         self.chromaBoost = Double(cfg.materialChromaBoost)
         self.bubbleCornerRadius = Double(cfg.bubbleCornerRadius)
+        self.interfaceRoundness = Double(cfg.interfaceRoundness)
         self.glassDensity = Double(cfg.glassBlurIntensity)
         refreshStats()
 
@@ -663,6 +675,7 @@ private final class LGStudioViewModel: ObservableObject {
         seedColorHex = cfg.seedColorHex.uppercased()
         chromaBoost = Double(cfg.materialChromaBoost)
         bubbleCornerRadius = Double(cfg.bubbleCornerRadius)
+        interfaceRoundness = Double(cfg.interfaceRoundness)
         glassDensity = Double(cfg.glassBlurIntensity)
         isSyncing = false
         paletteTick &+= 1
@@ -893,7 +906,8 @@ private struct LGExpressiveStudioView: View {
         @ViewBuilder content: () -> Content
     ) -> some View {
         let useAsymmetricM3 = model.usesM3Shapes
-        let r = slot.radii(useM3Asymmetric: useAsymmetricM3)
+        let roundFrac = CGFloat(model.interfaceRoundness)
+        let r = slot.radii(useM3Asymmetric: useAsymmetricM3, roundness: roundFrac)
 
         return content()
             .padding(.horizontal, 18)
@@ -913,7 +927,7 @@ private struct LGExpressiveStudioView: View {
                         outlineColor: UIColor(white: 1.0, alpha: palette.isDark ? 0.26 : 0.54)
                     )
                 } else {
-                    slot.shape(useM3Asymmetric: true)
+                    slot.shape(useM3Asymmetric: true, roundness: roundFrac)
                         .fill(colors.surfaceContainerLow)
                 }
             }
@@ -1214,6 +1228,34 @@ private struct LGExpressiveStudioView: View {
                             ]
                         )
                     }
+                }
+            }
+
+            adaptiveTile(slot: .middle, palette: palette, colors: colors) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("Скругление интерфейса")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(colors.onSurface)
+                        Spacer()
+                        Text("\(model.interfaceRoundnessLabel) · \(Int(round(model.interfaceRoundness * 100)))%")
+                            .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                            .foregroundStyle(colors.primary)
+                    }
+
+                    Text("Кнопки навигации, таб-бар, поиск, карточки и панели")
+                        .font(.system(size: 12, weight: .regular))
+                        .foregroundStyle(colors.onSurfaceVariant)
+
+                    adaptiveSlider(value: $model.interfaceRoundness, in: 0.0...1.0, step: 0.05, palette: palette, colors: colors)
+
+                    HStack(spacing: 6) {
+                        roundnessPresetChip(title: "Квадрат", value: 0.20, colors: colors)
+                        roundnessPresetChip(title: "Сквиркл", value: 0.50, colors: colors)
+                        roundnessPresetChip(title: "Мягкие", value: 0.75, colors: colors)
+                        roundnessPresetChip(title: "Круглые", value: 1.00, colors: colors)
+                    }
+                    .padding(.top, 2)
                 }
             }
 
@@ -1520,10 +1562,33 @@ private struct LGExpressiveStudioView: View {
         }
     }
 
+    private func roundnessPresetChip(title: String, value: Double, colors: ExpressiveColors) -> some View {
+        let isSelected = abs(model.interfaceRoundness - value) < 0.03
+        let chipR: CGFloat = 6.0 + 11.0 * CGFloat(value)
+        return Button {
+            hapticLight()
+            withAnimation(.spring(response: 0.25, dampingFraction: 0.75)) {
+                model.interfaceRoundness = value
+            }
+        } label: {
+            Text(title)
+                .font(.system(size: 11.5, weight: isSelected ? .bold : .semibold, design: .rounded))
+                .foregroundStyle(isSelected ? colors.onPrimary : colors.onSurface)
+                .frame(maxWidth: .infinity)
+                .frame(height: 32)
+                .background(
+                    RoundedRectangle(cornerRadius: chipR, style: .continuous)
+                        .fill(isSelected ? colors.primary : colors.surfaceContainerHigh.opacity(0.65))
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
     // MARK: - Bottom Floating Action Toolbar (Liquid Glass Capsule vs ExpressiveUI M3 Vibrant Toolbar)
 
     @ViewBuilder
     private func bottomActionToolbar(palette: LGMaterialYouPalette, colors: ExpressiveColors) -> some View {
+        let toolbarR: CGFloat = 10.0 + 18.0 * CGFloat(min(max(model.interfaceRoundness, 0.0), 1.0))
         if model.usesGlassMaterial {
             HStack(spacing: 10) {
                 HStack(spacing: 4) {
@@ -1547,9 +1612,8 @@ private struct LGExpressiveStudioView: View {
                 .padding(.horizontal, 10)
                 .frame(height: 56)
                 .background {
-                    let r: CGFloat = model.isHybridM3Glass ? 18 : 28
                     LGNativeGlassSurface(
-                        topLeft: r, topRight: r, bottomRight: r, bottomLeft: r,
+                        topLeft: toolbarR, topRight: toolbarR, bottomRight: toolbarR, bottomLeft: toolbarR,
                         interactive: true,
                         glassTint: palette.primary.withAlphaComponent(0.16),
                         outlineColor: UIColor(white: 1.0, alpha: 0.60)
@@ -1565,9 +1629,8 @@ private struct LGExpressiveStudioView: View {
                         .foregroundStyle(colors.primary)
                         .frame(width: 56, height: 56)
                         .background {
-                            let r: CGFloat = model.isHybridM3Glass ? 18 : 28
                             LGNativeGlassSurface(
-                                topLeft: r, topRight: r, bottomRight: r, bottomLeft: r,
+                                topLeft: toolbarR, topRight: toolbarR, bottomRight: toolbarR, bottomLeft: toolbarR,
                                 interactive: true,
                                 glassTint: palette.primary.withAlphaComponent(0.28),
                                 outlineColor: UIColor(white: 1.0, alpha: 0.78)

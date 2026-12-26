@@ -32,6 +32,7 @@ typedef NS_ENUM(NSInteger, LGVisualMode) {
 @property (nonatomic, assign) BOOL extractSeedFromWallpaper;    // Dynamic Monet extraction
 @property (nonatomic, copy) NSString *seedColorHex;             // Default "#6750A4" (Material 3 baseline seed)
 @property (nonatomic, assign) CGFloat bubbleCornerRadius;       // Default 24.0 (M3 shape-xl)
+@property (nonatomic, assign) CGFloat interfaceRoundness;       // Global UI roundness: 0.0 (square) .. 1.0 (full circle/capsule), default 0.75
 
 + (BOOL)supportsNativeiOS26LiquidGlass NS_SWIFT_NAME(supportsNativeLiquidGlass());
 - (UIColor *)activeSeedColor NS_SWIFT_NAME(activeSeedColor());
