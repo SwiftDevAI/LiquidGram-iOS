@@ -29,6 +29,14 @@ typedef NS_ENUM(NSInteger, LGSurfaceRole) {
 - (void)setCornerRadiiTopLeft:(CGFloat)tl topRight:(CGFloat)tr bottomRight:(CGFloat)br bottomLeft:(CGFloat)bl;
 - (void)refreshAppearance;
 
++ (nullable UIVisualEffect *)makeNativeGlassEffectWithClearStyle:(BOOL)useClear
+                                                       tintColor:(nullable UIColor *)tintColor
+                                                     interactive:(BOOL)interactive;
++ (BOOL)applyCornerConfigurationToView:(UIView *)targetView
+                               topLeft:(CGFloat)tl
+                              topRight:(CGFloat)tr
+                           bottomRight:(CGFloat)br
+                            bottomLeft:(CGFloat)bl;
 + (UIView *)glassFluidContainerWithSpacing:(CGFloat)spacing;
 
 @end

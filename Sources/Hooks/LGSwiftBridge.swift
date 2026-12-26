@@ -7,6 +7,7 @@ public final class LGBubbleExtractedInfo: NSObject {
     @objc public var text: String = ""
     @objc public var timestamp: Int32 = 0
     @objc public var isEditedInTelegram: Bool = false
+    @objc public var isStreamingPending: Bool = false
 }
 
 @objc(LGSwiftBridge)
@@ -104,6 +105,10 @@ public final class LGSwiftBridge: NSObject {
                 let attrsDesc = String(describing: attrs)
                 if attrsDesc.contains("EditedMessageAttribute") {
                     info.isEditedInTelegram = true
+                }
+                if attrsDesc.contains("PendingProcessingMessageAttribute") ||
+                   attrsDesc.contains("UpdatingMedia") {
+                    info.isStreamingPending = true
                 }
             }
             return info
@@ -329,15 +334,100 @@ public final class LGSwiftBridge: NSObject {
 
     @objc(setChatListItemNativeChromeHidden:forItemNode:)
     public static func setChatListItemNativeChromeHidden(_ hidden: Bool, forItemNode chatListItemNode: AnyObject?) {
-        guard let node = chatListItemNode else { return }
+        setGenericListItemNativeChromeHidden(hidden, forNode: chatListItemNode)
+    }
+
+    @objc(setGenericListItemNativeChromeHidden:forNode:)
+    public static func setGenericListItemNativeChromeHidden(_ hidden: Bool, forNode itemNode: AnyObject?) {
+        guard let node = itemNode else { return }
         let targetOpacity: Float = hidden ? 0.0 : 1.0
-        if let bgNode = findChild(named: "backgroundNode", in: node),
-           let bgLayer = layerFromASNode(bgNode as AnyObject) {
-            bgLayer.opacity = targetOpacity
+        let chromeFieldNames = [
+            "backgroundNode",
+            "topStripeNode",
+            "bottomStripeNode",
+            "separatorNode",
+            "maskNode"
+        ]
+        for field in chromeFieldNames {
+            if let subNode = findChild(named: field, in: node),
+               let subLayer = layerFromASNode(subNode as AnyObject) {
+                subLayer.opacity = targetOpacity
+            }
         }
-        if let sepNode = findChild(named: "separatorNode", in: node),
-           let sepLayer = layerFromASNode(sepNode as AnyObject) {
-            sepLayer.opacity = targetOpacity
+        // ProfileInfoCardView (Settings v2) uses `fill: SimpleLayer`
+        if let fillObj = findChild(named: "fill", in: node) {
+            if let fillLayer = fillObj as? CALayer {
+                fillLayer.opacity = targetOpacity
+            } else if let fillView = fillObj as? UIView {
+                fillView.layer.opacity = targetOpacity
+            }
         }
+    }
+
+    @objc(setItemListControllerOverlaysHidden:forView:)
+    public static func setItemListControllerOverlaysHidden(_ hidden: Bool, forView controllerView: UIView?) {
+        guard let view = controllerView else { return }
+        let targetOpacity: Float = hidden ? 0.0 : 1.0
+
+        if let controller = findChild(named: "controller", in: view) {
+            let candidateNodeFields = ["_displayNode", "controllerNode", "itemListControllerNode"]
+            for nf in candidateNodeFields {
+                if let cNode = findChild(named: nf, in: controller) {
+                    for overlayName in ["leftOverlayNode", "rightOverlayNode"] {
+                        if let ov = findChild(named: overlayName, in: cNode),
+                           let ovLayer = layerFromASNode(ov as AnyObject) {
+                            ovLayer.opacity = targetOpacity
+                        }
+                    }
+                    if hidden,
+                       let listContainer = findChild(named: "listNodeContainer", in: cNode),
+                       let lcLayer = layerFromASNode(listContainer as AnyObject) {
+                        lcLayer.backgroundColor = UIColor.clear.cgColor
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - GlassBackgroundView & LiquidLensView Chrome Extractors
+
+    @objc(extractNativeEffectViewFromGlassBackground:)
+    public static func extractNativeEffectView(fromGlassBackground glassBgView: AnyObject?) -> UIVisualEffectView? {
+        guard let obj = glassBgView else { return nil }
+        if let nv = findChild(named: "nativeView", in: obj) as? UIVisualEffectView {
+            return nv
+        }
+        if let uiView = obj as? UIView {
+            for sub in uiView.subviews {
+                if let vev = sub as? UIVisualEffectView {
+                    return vev
+                }
+                for nested in sub.subviews {
+                    if let vev = nested as? UIVisualEffectView {
+                        return vev
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
+    @objc(isGlassBackgroundVisible:)
+    public static func isGlassBackgroundVisible(_ glassBgView: AnyObject?) -> Bool {
+        guard let obj = glassBgView else { return false }
+        if let params = findChild(named: "params", in: obj),
+           let vis = findChild(named: "isVisible", in: params) as? Bool {
+            return vis
+        }
+        return true
+    }
+
+    @objc(extractRestingPillFromLiquidLensView:)
+    public static func extractRestingPill(fromLiquidLensView lensView: AnyObject?) -> UIView? {
+        guard let obj = lensView else { return nil }
+        if let pill = findChild(named: "restingBackgroundView", in: obj) as? UIView {
+            return pill
+        }
+        return nil
     }
 }

@@ -95,25 +95,50 @@
         sqlite3_finalize(delStmt);
     }
 
+    // Load all message revisions in chronological insertion order, prune any consecutive duplicate
+    // snapshots caused by earlier cache warm-up bug, and count ONLY distinct consecutive text changes.
+    NSMutableArray<NSNumber *> *duplicateRowIds = [NSMutableArray array];
     sqlite3_stmt *revStmt = NULL;
     const char *revSQL =
-        "SELECT peer_key, msg_id, COUNT(*), content_text "
-        "FROM message_revisions GROUP BY peer_key, msg_id HAVING MAX(revision_index);";
+        "SELECT id, peer_key, msg_id, content_text "
+        "FROM message_revisions ORDER BY id ASC;";
     if (sqlite3_prepare_v2(_db, revSQL, -1, &revStmt, NULL) == SQLITE_OK) {
         while (sqlite3_step(revStmt) == SQLITE_ROW) {
-            const char *pk = (const char *)sqlite3_column_text(revStmt, 0);
-            int32_t msgId = sqlite3_column_int(revStmt, 1);
-            int count = sqlite3_column_int(revStmt, 2);
+            int64_t rowId = sqlite3_column_int64(revStmt, 0);
+            const char *pk = (const char *)sqlite3_column_text(revStmt, 1);
+            int32_t msgId = sqlite3_column_int(revStmt, 2);
             const char *txt = (const char *)sqlite3_column_text(revStmt, 3);
-            if (pk) {
-                NSString *composite = [NSString stringWithFormat:@"%s:%d", pk, msgId];
-                _revisionCountMap[composite] = @(count);
-                if (txt) {
-                    _latestTextMap[composite] = [NSString stringWithUTF8String:txt];
-                }
+            if (!pk || !txt) continue;
+
+            NSString *composite = [NSString stringWithFormat:@"%s:%d", pk, msgId];
+            NSString *rawText = [NSString stringWithUTF8String:txt] ?: @"";
+            NSString *cleanText = [rawText stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
+
+            NSString *prevText = _latestTextMap[composite];
+            if (prevText && [prevText isEqualToString:cleanText]) {
+                [duplicateRowIds addObject:@(rowId)];
+                continue;
             }
+
+            NSUInteger prevCount = [_revisionCountMap[composite] unsignedIntegerValue];
+            _latestTextMap[composite] = cleanText;
+            _revisionCountMap[composite] = @(prevCount + 1);
         }
         sqlite3_finalize(revStmt);
+    }
+
+    if (duplicateRowIds.count > 0) {
+        sqlite3_exec(_db, "BEGIN TRANSACTION;", NULL, NULL, NULL);
+        sqlite3_stmt *pruneStmt = NULL;
+        if (sqlite3_prepare_v2(_db, "DELETE FROM message_revisions WHERE id = ?;", -1, &pruneStmt, NULL) == SQLITE_OK) {
+            for (NSNumber *rid in duplicateRowIds) {
+                sqlite3_bind_int64(pruneStmt, 1, rid.longLongValue);
+                sqlite3_step(pruneStmt);
+                sqlite3_reset(pruneStmt);
+            }
+            sqlite3_finalize(pruneStmt);
+        }
+        sqlite3_exec(_db, "COMMIT;", NULL, NULL, NULL);
     }
 }
 
@@ -275,17 +300,26 @@
         sqlite3_stmt *stmt = NULL;
         const char *sql =
             "SELECT revision_index, content_text, media_summary, captured_at "
-            "FROM message_revisions WHERE peer_key = ? AND msg_id = ? ORDER BY revision_index ASC;";
+            "FROM message_revisions WHERE peer_key = ? AND msg_id = ? ORDER BY id ASC;";
         if (sqlite3_prepare_v2(self->_db, sql, -1, &stmt, NULL) == SQLITE_OK) {
             sqlite3_bind_text(stmt, 1, peerKey.UTF8String, -1, SQLITE_TRANSIENT);
             sqlite3_bind_int(stmt, 2, messageId);
+            NSString *lastCleanText = nil;
+            int normalizedIndex = 0;
             while (sqlite3_step(stmt) == SQLITE_ROW) {
+                const char *txt = (const char *)sqlite3_column_text(stmt, 1);
+                NSString *rawText = txt ? [NSString stringWithUTF8String:txt] : @"";
+                NSString *cleanText = [rawText stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
+                if (lastCleanText && [lastCleanText isEqualToString:cleanText]) {
+                    continue;
+                }
+                lastCleanText = cleanText;
+
                 LGMessageRevision *rev = [[LGMessageRevision alloc] init];
                 rev.peerKey = peerKey;
                 rev.messageId = messageId;
-                rev.revisionIndex = sqlite3_column_int(stmt, 0);
-                const char *txt = (const char *)sqlite3_column_text(stmt, 1);
-                rev.text = txt ? [NSString stringWithUTF8String:txt] : @"";
+                rev.revisionIndex = normalizedIndex++;
+                rev.text = cleanText;
                 const char *med = (const char *)sqlite3_column_text(stmt, 2);
                 rev.mediaSummary = med ? [NSString stringWithUTF8String:med] : nil;
                 rev.capturedAt = sqlite3_column_double(stmt, 3);
@@ -310,7 +344,7 @@
             if (sqlite3_step(stmt) == SQLITE_ROW) stats.totalRevisionsCount = (NSUInteger)sqlite3_column_int64(stmt, 0);
             sqlite3_finalize(stmt);
         }
-        if (sqlite3_prepare_v2(self->_db, "SELECT COUNT(*) FROM (SELECT 1 FROM message_revisions GROUP BY peer_key, msg_id HAVING COUNT(*) > 1);", -1, &stmt, NULL) == SQLITE_OK) {
+        if (sqlite3_prepare_v2(self->_db, "SELECT COUNT(*) FROM (SELECT 1 FROM message_revisions GROUP BY peer_key, msg_id HAVING COUNT(DISTINCT content_text) > 1);", -1, &stmt, NULL) == SQLITE_OK) {
             if (sqlite3_step(stmt) == SQLITE_ROW) stats.trackedEditedMessagesCount = (NSUInteger)sqlite3_column_int64(stmt, 0);
             sqlite3_finalize(stmt);
         }

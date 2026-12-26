@@ -14,7 +14,6 @@
 #import "../UI/LGBubbleStatusBadgeView.h"
 #import "../UI/LGEditHistorySheet.h"
 #import "../UI/LGSettingsViewController.h"
-#import "../UI/LGExpressiveHostingFactory.h"
 
 static const void *kLGGlassOverlayKey        = &kLGGlassOverlayKey;
 static const void *kLGGlassStateStampKey     = &kLGGlassStateStampKey;
@@ -23,17 +22,30 @@ static const void *kLGBubbleTextCacheKey     = &kLGBubbleTextCacheKey;
 static const void *kLGChatListCardKey        = &kLGChatListCardKey;
 static const void *kLGChatListStampKey       = &kLGChatListStampKey;
 static const void *kLGChatListAmbientKey     = &kLGChatListAmbientKey;
+static const void *kLGStyledRowMarkerKey     = &kLGStyledRowMarkerKey;
 static const void *kLGSettingsEntryRowKey    = &kLGSettingsEntryRowKey;
+static const void *kLGRawPositionYKey        = &kLGRawPositionYKey;
+static const void *kLGRawFrameOriginYKey     = &kLGRawFrameOriginYKey;
+static const void *kLGGlassBgNativeCacheKey  = &kLGGlassBgNativeCacheKey;
+static const void *kLGGlassBgM3FillKey       = &kLGGlassBgM3FillKey;
+static const void *kLGGlassBgStampKey        = &kLGGlassBgStampKey;
+static const void *kLGLiquidLensPillKey      = &kLGLiquidLensPillKey;
 
 static NSHashTable *gMountedBubbleNodes      = nil;
 static NSHashTable *gMountedBgNodes          = nil;
 static NSHashTable *gMountedBackdropViews    = nil;
 static NSHashTable *gMountedChatListNodes    = nil;
-static NSHashTable *gMountedChatListHosts    = nil;
+static NSHashTable *gMountedGenericRowNodes  = nil;
+static NSHashTable *gMountedSectionCards     = nil;
+static NSHashTable *gMountedAmbientHosts     = nil;
 static NSHashTable *gMountedSettingsTargets  = nil;
+static NSHashTable *gMountedGlassBgViews     = nil;
+static NSHashTable *gMountedLiquidLensViews  = nil;
 
 static uint64_t gConfigGeneration            = 1;
 static __weak UIImage *gLastSampledWallpaperImage = nil;
+static Class gGlassBgViewClass               = Nil;
+static BOOL gIsMutatingGlassBgEffect         = NO;
 
 #pragma mark - Safe Swizzle Helpers (Zero CydiaSubstrate Dependency)
 
@@ -52,6 +64,44 @@ static IMP lg_swizzleInstanceMethod(Class cls, SEL sel, IMP newImp) {
 static IMP lg_swizzleClassMethod(Class cls, SEL sel, IMP newImp) {
     if (!cls) return NULL;
     return lg_swizzleInstanceMethod(object_getClass((id)cls), sel, newImp);
+}
+
+static UIView *lg_viewFromNode(id node) {
+    if (!node || ![NSThread isMainThread]) return nil;
+    static SEL isLayerBackedSel = NULL;
+    static SEL isNodeLoadedSel = NULL;
+    static SEL viewSel = NULL;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        isLayerBackedSel = NSSelectorFromString(@"isLayerBacked");
+        isNodeLoadedSel = NSSelectorFromString(@"isNodeLoaded");
+        viewSel = @selector(view);
+    });
+    if ([node respondsToSelector:isLayerBackedSel] &&
+        ((BOOL (*)(id, SEL))objc_msgSend)(node, isLayerBackedSel)) {
+        return nil;
+    }
+    if ([node respondsToSelector:isNodeLoadedSel] &&
+        !((BOOL (*)(id, SEL))objc_msgSend)(node, isNodeLoadedSel)) {
+        return nil;
+    }
+    if ([node respondsToSelector:viewSel]) {
+        return ((UIView *(*)(id, SEL))objc_msgSend)(node, viewSel);
+    }
+    return nil;
+}
+
+static id lg_nodeFromDisplayView(UIView *displayView) {
+    if (!displayView) return nil;
+    static SEL asyncNodeSel = NULL;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        asyncNodeSel = NSSelectorFromString(@"asyncdisplaykit_node");
+    });
+    if ([displayView respondsToSelector:asyncNodeSel]) {
+        return ((id (*)(id, SEL))objc_msgSend)(displayView, asyncNodeSel);
+    }
+    return nil;
 }
 
 #pragma mark - 1. MTProto Network & RPC Anti-Delete / Anti-Edit Hooks
@@ -132,46 +182,13 @@ static void lg_installMTProtoHooks(BOOL allowClassScan) {
     }
 }
 
-#pragma mark - 2. Passthrough M3 Expressive Launch Snackbar Window & Badge Tap Router
-
-@interface LGPassthroughToastWindow : UIWindow
-@property (nonatomic, weak, nullable) UIView *toastView;
-@end
-
-@implementation LGPassthroughToastWindow
-- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
-    UIView *tv = self.toastView;
-    if (tv && !tv.isHidden && tv.alpha > 0.1) {
-        CGPoint pt = [self convertPoint:point toView:tv];
-        if ([tv pointInside:pt withEvent:event]) {
-            UIView *deep = [tv hitTest:pt withEvent:event];
-            return deep ?: tv;
-        }
-    }
-    return nil;
-}
-@end
-
-static LGPassthroughToastWindow *gToastWindow = nil;
+#pragma mark - 2. Message Status Badge Tap Router
 
 @interface LGInteractionCoordinator : NSObject
-+ (instancetype)shared;
 + (void)handleBadgeTap:(LGBubbleStatusBadgeView *)badge;
-- (void)dismissToastWindow;
-- (void)handleToastTap;
-- (void)showLaunchToastOnce;
 @end
 
 @implementation LGInteractionCoordinator
-
-+ (instancetype)shared {
-    static LGInteractionCoordinator *inst = nil;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        inst = [[LGInteractionCoordinator alloc] init];
-    });
-    return inst;
-}
 
 + (void)handleBadgeTap:(LGBubbleStatusBadgeView *)badge {
     NSString *cachedText = objc_getAssociatedObject(badge, kLGBubbleTextCacheKey);
@@ -182,99 +199,9 @@ static LGPassthroughToastWindow *gToastWindow = nil;
                                      fromVC:nil];
 }
 
-- (void)dismissToastWindow {
-    LGPassthroughToastWindow *win = gToastWindow;
-    if (!win) return;
-    UIView *tv = win.toastView;
-    [UIView animateWithDuration:0.22 animations:^{
-        tv.alpha = 0.0;
-        tv.transform = CGAffineTransformMakeTranslation(0, 16);
-    } completion:^(__unused BOOL done) {
-        [tv removeFromSuperview];
-        if (gToastWindow == win) {
-            gToastWindow.hidden = YES;
-            gToastWindow.windowScene = nil;
-            gToastWindow = nil;
-        }
-    }];
-}
-
-- (void)handleToastTap {
-    if (gToastWindow) {
-        gToastWindow.hidden = YES;
-        gToastWindow.windowScene = nil;
-        gToastWindow = nil;
-    }
-    [LGSettingsViewController presentFromTopMostController];
-}
-
-- (void)showLaunchToastOnce {
-    static BOOL shownOnce = NO;
-    if (shownOnce) return;
-
-    UIWindowScene *activeScene = nil;
-    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
-        if ([scene isKindOfClass:[UIWindowScene class]]) {
-            UIWindowScene *ws = (UIWindowScene *)scene;
-            if (ws.activationState == UISceneActivationStateForegroundActive) {
-                activeScene = ws;
-                break;
-            }
-            if (!activeScene) activeScene = ws;
-        }
-    }
-    if (!activeScene) return;
-    shownOnce = YES;
-
-    LGPassthroughToastWindow *win = [[LGPassthroughToastWindow alloc] initWithWindowScene:activeScene];
-    win.frame = activeScene.coordinateSpace.bounds;
-    win.backgroundColor = [UIColor clearColor];
-    win.windowLevel = UIWindowLevelStatusBar - 2.0;
-    UIViewController *rootVC = [[UIViewController alloc] init];
-    rootVC.view.backgroundColor = [UIColor clearColor];
-    win.rootViewController = rootVC;
-    win.hidden = NO;
-    gToastWindow = win;
-
-    __weak typeof(self) weakSelf = self;
-    UIView *snackbar = [LGExpressiveHostingFactory
-        makeLaunchSnackbarViewWithOnOpenStudio:^{
-            [weakSelf handleToastTap];
-        }
-        onDismiss:^{
-            [weakSelf dismissToastWindow];
-        }
-    ];
-    snackbar.translatesAutoresizingMaskIntoConstraints = NO;
-    snackbar.alpha = 0.0;
-    snackbar.transform = CGAffineTransformMakeTranslation(0, 24);
-    win.toastView = snackbar;
-
-    [rootVC.view addSubview:snackbar];
-
-    [NSLayoutConstraint activateConstraints:@[
-        [snackbar.bottomAnchor constraintEqualToAnchor:rootVC.view.safeAreaLayoutGuide.bottomAnchor constant:-64.0],
-        [snackbar.centerXAnchor constraintEqualToAnchor:rootVC.view.centerXAnchor],
-        [snackbar.widthAnchor constraintLessThanOrEqualToAnchor:rootVC.view.widthAnchor constant:-8.0]
-    ]];
-
-    [UIView animateWithDuration:0.34 delay:0.15 usingSpringWithDamping:0.80 initialSpringVelocity:0.6 options:0 animations:^{
-        snackbar.alpha = 1.0;
-        snackbar.transform = CGAffineTransformIdentity;
-    } completion:^(__unused BOOL finished) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            if (gToastWindow == win) {
-                [weakSelf dismissToastWindow];
-            }
-        });
-    }];
-}
-
 @end
 
-#pragma mark - 3. «Настройки LiquidGram» Button Directly Below «Мой профиль» in Telegram Settings
-
-static UIView *lg_viewFromNode(id node);
+#pragma mark - 3. «Настройки LiquidGram» Strictly Between «Мой профиль» & «Деньги» (Layer-Position Synchronized)
 
 @interface LGSettingsEntryRowView : UIControl
 @property (nonatomic, strong) LGLiquidGlassView *surfaceView;
@@ -284,7 +211,7 @@ static UIView *lg_viewFromNode(id node);
 @property (nonatomic, strong) UIView *modePill;
 @property (nonatomic, strong) UILabel *modeLabel;
 @property (nonatomic, strong) UIImageView *chevronView;
-- (void)refreshAppearanceWithCornerRadius:(CGFloat)radius;
+- (void)refreshAppearanceWithBaseRadius:(CGFloat)baseRadius;
 @end
 
 @implementation LGSettingsEntryRowView
@@ -294,14 +221,14 @@ static UIView *lg_viewFromNode(id node);
     if (self) {
         self.backgroundColor = [UIColor clearColor];
 
-        _surfaceView = [[LGLiquidGlassView alloc] initWithRole:LGSurfaceRoleLiquidChrome cornerRadius:16.0 interactive:YES];
+        _surfaceView = [[LGLiquidGlassView alloc] initWithRole:LGSurfaceRoleLiquidChrome cornerRadius:26.0 interactive:YES];
         _surfaceView.userInteractionEnabled = NO;
         [self addSubview:_surfaceView];
 
         _iconBadge = [[UIView alloc] init];
         _iconBadge.userInteractionEnabled = NO;
         _iconBadge.layer.cornerCurve = kCACornerCurveContinuous;
-        _iconBadge.layer.cornerRadius = 8.0;
+        _iconBadge.layer.cornerRadius = 9.0;
         [self addSubview:_iconBadge];
 
         UIImageSymbolConfiguration *symCfg = [UIImageSymbolConfiguration configurationWithPointSize:15.0 weight:UIImageSymbolWeightBold];
@@ -335,7 +262,7 @@ static UIView *lg_viewFromNode(id node);
         [self addTarget:self action:@selector(handleTap) forControlEvents:UIControlEventTouchUpInside];
         UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleTap)];
         [self addGestureRecognizer:tap];
-        [self refreshAppearanceWithCornerRadius:16.0];
+        [self refreshAppearanceWithBaseRadius:26.0];
     }
     return self;
 }
@@ -352,32 +279,38 @@ static UIView *lg_viewFromNode(id node);
     } completion:nil];
 }
 
-- (void)refreshAppearanceWithCornerRadius:(CGFloat)radius {
+- (void)refreshAppearanceWithBaseRadius:(CGFloat)baseRadius {
     LGConfig *cfg = [LGConfig shared];
     LGMaterialYouPalette *p = [LGMaterialYouPalette currentPaletteForTraitCollection:self.traitCollection];
 
-    BOOL isM3 = (cfg.visualMode == LGVisualModeMaterialYouFocus);
-    BOOL isGlass = (cfg.visualMode == LGVisualModeLiquidGlassFocus);
+    BOOL customUI = cfg.customUIEnabled;
+    BOOL isM3 = customUI && (cfg.visualMode == LGVisualModeMaterialYouFocus);
+    BOOL isGlass = !customUI || (cfg.visualMode == LGVisualModeLiquidGlassFocus);
+
+    CGFloat effectiveRadius = isGlass ? baseRadius : (isM3 ? 24.0 : 20.0);
 
     _surfaceView.role = isM3 ? LGSurfaceRoleMaterialTonal : LGSurfaceRoleLiquidChrome;
-    _surfaceView.cornerRadius = radius;
+    _surfaceView.cornerRadius = effectiveRadius;
     if (isM3) {
         _surfaceView.customTonalFill = p.surfaceContainerLow;
         _surfaceView.customOutlineColor = [p.outlineVariant colorWithAlphaComponent:0.45];
     } else {
         _surfaceView.customTonalFill = nil;
         _surfaceView.customGlassTint = isGlass
-            ? [p.primary colorWithAlphaComponent:0.10]
-            : [p.primary colorWithAlphaComponent:0.18];
+            ? nil
+            : [p.primary colorWithAlphaComponent:0.16 * cfg.glassBlurIntensity];
         _surfaceView.customOutlineColor = [UIColor colorWithWhite:1.0 alpha:(p.isDark ? 0.25 : 0.55)];
     }
     [_surfaceView refreshAppearance];
 
     _iconBadge.backgroundColor = p.primary;
+    _iconBadge.layer.cornerRadius = isGlass ? 15.0 : 9.0;
     _iconGlyph.tintColor = p.onPrimary;
     _titleLabel.textColor = p.onSurface;
 
-    _modeLabel.text = isGlass ? @"Glass" : (isM3 ? @"Material 3" : @"Гибрид");
+    _modeLabel.text = (cfg.visualMode == LGVisualModeLiquidGlassFocus)
+        ? @"Glass"
+        : ((cfg.visualMode == LGVisualModeMaterialYouFocus) ? @"Material 3" : @"Гибрид");
     _modePill.backgroundColor = p.tertiaryContainer;
     _modeLabel.textColor = p.onTertiaryContainer;
     _chevronView.tintColor = [p.onSurfaceVariant colorWithAlphaComponent:0.65];
@@ -405,12 +338,219 @@ static UIView *lg_viewFromNode(id node);
     _modePill.layer.cornerRadius = pillH * 0.5;
     _modeLabel.frame = _modePill.bounds;
 
-    CGFloat titleX = 61.0;
+    CGFloat titleX = 60.0;
     CGFloat titleW = fmax(40.0, pillX - 8.0 - titleX);
     _titleLabel.frame = CGRectMake(titleX, 0.0, titleW, b.size.height);
 }
 
 @end
+
+// Active Settings container tracking for synchronous layer-position shifting of «Деньги» and all sections below «Мой профиль»
+static __weak UIView *gActiveSettingsContainer            = nil;
+static __weak UIView *gActiveMyProfileView                = nil;
+static __weak LGSettingsEntryRowView *gActiveEntryRow     = nil;
+static CGFloat gActiveMyProfileRawCenterY                 = 0.0;
+static CGFloat gActiveMyProfileRawMaxY                    = 0.0;
+static CGFloat gActiveSettingsRowHeight                   = 52.0;
+static CGFloat gActiveSettingsSectionGap                  = 16.0;
+static CGFloat gActiveSettingsShiftDeltaY                 = 68.0;
+static BOOL gInInternalSettingsPositionAdjust             = NO;
+
+static void (*orig_ASDisplayLayerSetPosition)(CALayer *, SEL, CGPoint) = NULL;
+static void (*orig_ProfileInfoCardSetFrame)(UIView *, SEL, CGRect) = NULL;
+static void (*orig_ASScrollViewSetContentSize)(UIScrollView *, SEL, CGSize) = NULL;
+
+static void hook_ASScrollViewSetContentSize(UIScrollView *self, SEL _cmd, CGSize size) {
+    if (!gInInternalSettingsPositionAdjust &&
+        (UIView *)self == gActiveSettingsContainer &&
+        gActiveEntryRow != nil &&
+        !gActiveEntryRow.isHidden &&
+        size.height > 100.0) {
+        size.height += gActiveSettingsShiftDeltaY;
+    }
+    if (orig_ASScrollViewSetContentSize) {
+        orig_ASScrollViewSetContentSize(self, _cmd, size);
+    }
+}
+
+static BOOL lg_isSettingsShiftableSibling(UIView *sub, UIView *myProfileView, UIView *entryRow) {
+    if (!sub || sub == myProfileView || sub == entryRow) return NO;
+    const char *cls = object_getClassName(sub);
+    if (!cls) return NO;
+    if (strstr(cls, "ScrollIndicator") != NULL || strstr(cls, "LGChatListAmbientView") != NULL) {
+        return NO;
+    }
+    if (lg_nodeFromDisplayView(sub) != nil) return YES;
+    if (strstr(cls, "ProfileInfoCardView") != NULL) return YES;
+    return NO;
+}
+
+static void lg_reconcileSettingsContainerLayout(UIView *container, UIView *myProfileView, LGSettingsEntryRowView *entryRow) {
+    if (!container || !myProfileView || !entryRow) return;
+
+    BOOL isV2Stack = (strstr(object_getClassName(container), "ProfileSectionStackView") != NULL);
+    CGRect mpBounds = myProfileView.bounds;
+    if (mpBounds.size.width < 80.0 || mpBounds.size.height < 30.0) return;
+
+    NSNumber *savedMpRawCenter = objc_getAssociatedObject(myProfileView, kLGRawPositionYKey);
+    CGFloat mpCenterY = savedMpRawCenter ? savedMpRawCenter.doubleValue : myProfileView.layer.position.y;
+    CGFloat mpHeight = fmin(fmax(mpBounds.size.height, 50.0), 56.0);
+    CGFloat mpRawMaxY = mpCenterY + mpHeight * 0.5;
+    CGFloat gap = isV2Stack ? 14.0 : 16.0;
+    CGFloat rowH = mpHeight;
+    CGFloat deltaY = rowH + gap;
+
+    gActiveMyProfileRawCenterY = mpCenterY;
+    gActiveMyProfileRawMaxY = mpRawMaxY;
+    gActiveSettingsRowHeight = rowH;
+    gActiveSettingsSectionGap = gap;
+    gActiveSettingsShiftDeltaY = deltaY;
+
+    CGFloat maxShiftedBottom = mpRawMaxY + deltaY;
+
+    gInInternalSettingsPositionAdjust = YES;
+    for (UIView *sub in container.subviews) {
+        if (!lg_isSettingsShiftableSibling(sub, myProfileView, entryRow)) continue;
+
+        if (isV2Stack && strstr(object_getClassName(sub), "ProfileInfoCardView") != NULL) {
+            NSNumber *rawOriginObj = objc_getAssociatedObject(sub, kLGRawFrameOriginYKey);
+            CGFloat rawOriginY = 0.0;
+            if (rawOriginObj) {
+                rawOriginY = rawOriginObj.doubleValue;
+            } else {
+                rawOriginY = sub.frame.origin.y;
+                objc_setAssociatedObject(sub, kLGRawFrameOriginYKey, @(rawOriginY), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            CGFloat desiredOriginY = (rawOriginY >= mpRawMaxY - 4.0) ? (rawOriginY + deltaY) : rawOriginY;
+            CGRect f = sub.frame;
+            if (fabs(f.origin.y - desiredOriginY) > 0.25) {
+                f.origin.y = desiredOriginY;
+                if (orig_ProfileInfoCardSetFrame) {
+                    orig_ProfileInfoCardSetFrame(sub, @selector(setFrame:), f);
+                } else {
+                    sub.frame = f;
+                }
+            }
+            if (CGRectGetMaxY(f) > maxShiftedBottom) {
+                maxShiftedBottom = CGRectGetMaxY(f);
+            }
+        } else {
+            NSNumber *rawPosObj = objc_getAssociatedObject(sub, kLGRawPositionYKey);
+            CGFloat rawCenterY = 0.0;
+            if (rawPosObj) {
+                rawCenterY = rawPosObj.doubleValue;
+            } else {
+                rawCenterY = sub.layer.position.y;
+                objc_setAssociatedObject(sub, kLGRawPositionYKey, @(rawCenterY), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            CGFloat desiredCenterY = (rawCenterY > mpCenterY + 10.0) ? (rawCenterY + deltaY) : rawCenterY;
+            CGPoint curPos = sub.layer.position;
+            if (fabs(curPos.y - desiredCenterY) > 0.25) {
+                CGPoint targetPos = CGPointMake(curPos.x, desiredCenterY);
+                if (orig_ASDisplayLayerSetPosition && [sub.layer isKindOfClass:objc_getClass("_ASDisplayLayer")]) {
+                    orig_ASDisplayLayerSetPosition(sub.layer, @selector(setPosition:), targetPos);
+                } else {
+                    sub.layer.position = targetPos;
+                }
+            }
+            CGFloat subBottom = desiredCenterY + sub.bounds.size.height * 0.5;
+            if (subBottom > maxShiftedBottom) {
+                maxShiftedBottom = subBottom;
+            }
+        }
+    }
+    if ([container isKindOfClass:[UIScrollView class]]) {
+        UIScrollView *sv = (UIScrollView *)container;
+        if (sv.contentSize.height > 0.0 && sv.contentSize.height < maxShiftedBottom + 24.0) {
+            sv.contentSize = CGSizeMake(sv.contentSize.width, maxShiftedBottom + 32.0);
+        }
+    } else if (isV2Stack) {
+        CGRect sf = container.frame;
+        if (sf.size.height < maxShiftedBottom) {
+            sf.size.height = maxShiftedBottom;
+            container.frame = sf;
+        }
+    }
+    gInInternalSettingsPositionAdjust = NO;
+
+    CGRect mpFrame = myProfileView.frame;
+    CGFloat cardX = (mpFrame.origin.x >= 8.0) ? mpFrame.origin.x : (isV2Stack ? 0.0 : 16.0);
+    CGFloat cardW = (mpFrame.origin.x >= 8.0 || isV2Stack)
+        ? mpFrame.size.width
+        : fmax(120.0, container.bounds.size.width - 32.0);
+    CGFloat baseCornerR = fmin(26.0, rowH * 0.5);
+
+    CGRect targetFrame = CGRectMake(cardX, mpRawMaxY + gap, cardW, rowH);
+    entryRow.hidden = (myProfileView.isHidden || myProfileView.alpha < 0.05);
+    entryRow.alpha = myProfileView.alpha;
+    if (!CGRectEqualToRect(entryRow.frame, targetFrame)) {
+        entryRow.frame = targetFrame;
+    }
+    [entryRow refreshAppearanceWithBaseRadius:baseCornerR];
+    [container bringSubviewToFront:entryRow];
+}
+
+static void hook_ASDisplayLayerSetPosition(CALayer *self, SEL _cmd, CGPoint pos) {
+    UIView *container = gActiveSettingsContainer;
+    if (!gInInternalSettingsPositionAdjust && container != nil) {
+        id delegate = self.delegate;
+        if (delegate && [delegate isKindOfClass:[UIView class]]) {
+            UIView *v = (UIView *)delegate;
+            UIView *mpView = gActiveMyProfileView;
+            LGSettingsEntryRowView *entryRow = gActiveEntryRow;
+            if (v.superview == container && v != entryRow) {
+                // Record Telegram's raw unshifted layer position
+                objc_setAssociatedObject(v, kLGRawPositionYKey, @(pos.y), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                if (v == mpView) {
+                    if (orig_ASDisplayLayerSetPosition) {
+                        orig_ASDisplayLayerSetPosition(self, _cmd, pos);
+                    }
+                    if ([NSThread isMainThread] && entryRow) {
+                        lg_reconcileSettingsContainerLayout(container, mpView, entryRow);
+                    }
+                    return;
+                } else if (gActiveMyProfileRawCenterY > 0.0 && pos.y > gActiveMyProfileRawCenterY + 10.0) {
+                    // «Деньги» (Money) and every section below «Мой профиль»: shift synchronously by +68pt!
+                    pos.y += gActiveSettingsShiftDeltaY;
+                }
+            }
+        }
+    }
+    if (orig_ASDisplayLayerSetPosition) {
+        orig_ASDisplayLayerSetPosition(self, _cmd, pos);
+    }
+}
+
+static void lg_styleSettingsSectionCardView(id cardNodeOrNull, UIView *cardView);
+
+static void hook_ProfileInfoCardSetFrame(UIView *self, SEL _cmd, CGRect frame) {
+    UIView *container = gActiveSettingsContainer;
+    if (!gInInternalSettingsPositionAdjust && container != nil && self.superview == container) {
+        UIView *mpView = gActiveMyProfileView;
+        LGSettingsEntryRowView *entryRow = gActiveEntryRow;
+        if ((UIView *)self != (UIView *)entryRow) {
+            objc_setAssociatedObject(self, kLGRawFrameOriginYKey, @(frame.origin.y), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if (self == mpView) {
+                if (orig_ProfileInfoCardSetFrame) {
+                    orig_ProfileInfoCardSetFrame(self, _cmd, frame);
+                }
+                if ([NSThread isMainThread] && entryRow) {
+                    lg_reconcileSettingsContainerLayout(container, mpView, entryRow);
+                }
+                lg_styleSettingsSectionCardView(self, self);
+                return;
+            } else if (gActiveMyProfileRawMaxY > 0.0 && frame.origin.y >= gActiveMyProfileRawMaxY - 4.0) {
+                frame.origin.y += gActiveSettingsShiftDeltaY;
+            }
+        }
+    }
+    if (orig_ProfileInfoCardSetFrame) {
+        orig_ProfileInfoCardSetFrame(self, _cmd, frame);
+    }
+    if ([NSThread isMainThread]) {
+        lg_styleSettingsSectionCardView(self, self);
+    }
+}
 
 static void lg_syncSettingsEntryRowInTarget(id targetNodeOrView) {
     if (!targetNodeOrView) return;
@@ -418,16 +558,11 @@ static void lg_syncSettingsEntryRowInTarget(id targetNodeOrView) {
     id anchor = [LGSwiftBridge findMyProfileAnchorInSettingsNodeOrView:targetNodeOrView];
     UIView *myProfileView = [anchor isKindOfClass:[UIView class]] ? (UIView *)anchor : lg_viewFromNode(anchor);
     if (!myProfileView || !myProfileView.superview) {
-        if ([targetNodeOrView isKindOfClass:[UIView class]]) {
-            LGSettingsEntryRowView *existing = objc_getAssociatedObject(targetNodeOrView, kLGSettingsEntryRowKey);
-            existing.hidden = YES;
-        }
         return;
     }
 
     UIView *container = myProfileView.superview;
-    CGRect mpFrame = myProfileView.frame;
-    if (mpFrame.size.width < 80.0 || mpFrame.size.height < 30.0) {
+    if (myProfileView.bounds.size.width < 80.0 || myProfileView.bounds.size.height < 30.0) {
         return;
     }
 
@@ -444,72 +579,18 @@ static void lg_syncSettingsEntryRowInTarget(id targetNodeOrView) {
         [container addSubview:entryRow];
     }
 
-    if (myProfileView.isHidden || myProfileView.alpha < 0.05) {
-        entryRow.hidden = YES;
-        return;
+    if (!objc_getAssociatedObject(myProfileView, kLGRawPositionYKey)) {
+        objc_setAssociatedObject(myProfileView, kLGRawPositionYKey, @(myProfileView.layer.position.y), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (!objc_getAssociatedObject(myProfileView, kLGRawFrameOriginYKey)) {
+        objc_setAssociatedObject(myProfileView, kLGRawFrameOriginYKey, @(myProfileView.frame.origin.y), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
-    BOOL isV2Stack = (strstr(object_getClassName(container), "ProfileSectionStackView") != NULL);
-    CGFloat rowH = fmin(fmax(mpFrame.size.height, 50.0), 56.0);
-    CGFloat gap = isV2Stack ? 14.0 : 12.0;
-    CGFloat deltaY = rowH + gap;
+    gActiveSettingsContainer = container;
+    gActiveMyProfileView = myProfileView;
+    gActiveEntryRow = entryRow;
 
-    CGFloat mpMaxY = CGRectGetMaxY(mpFrame);
-
-    // Geometric idempotency check: find closest sibling section below myProfileView.
-    // If minBelowY < mpMaxY + rowH - 2, Telegram just placed sections unshifted -> open the 64pt slot once!
-    CGFloat minBelowY = CGFLOAT_MAX;
-    for (UIView *sub in container.subviews) {
-        if (sub == myProfileView || sub == entryRow || sub.isHidden || sub.alpha < 0.02) continue;
-        if (sub.bounds.size.height < 10.0) continue;
-        if (sub.frame.origin.y >= mpMaxY - 2.0) {
-            if (sub.frame.origin.y < minBelowY) {
-                minBelowY = sub.frame.origin.y;
-            }
-        }
-    }
-
-    if (minBelowY < mpMaxY + rowH - 2.0) {
-        CGFloat maxShiftedBottom = mpMaxY + deltaY;
-        for (UIView *sub in container.subviews) {
-            if (sub == myProfileView || sub == entryRow) continue;
-            if (sub.frame.origin.y >= mpMaxY - 2.0) {
-                CGRect f = sub.frame;
-                f.origin.y += deltaY;
-                sub.frame = f;
-                if (CGRectGetMaxY(f) > maxShiftedBottom) {
-                    maxShiftedBottom = CGRectGetMaxY(f);
-                }
-            }
-        }
-        if ([container isKindOfClass:[UIScrollView class]]) {
-            UIScrollView *sv = (UIScrollView *)container;
-            if (sv.contentSize.height > 0.0 && sv.contentSize.height < maxShiftedBottom + 24.0) {
-                sv.contentSize = CGSizeMake(sv.contentSize.width, sv.contentSize.height + deltaY);
-            }
-        } else if (isV2Stack) {
-            CGRect sf = container.frame;
-            if (sf.size.height < maxShiftedBottom) {
-                sf.size.height = maxShiftedBottom;
-                container.frame = sf;
-            }
-        }
-    }
-
-    CGFloat cardX = (mpFrame.origin.x >= 8.0) ? mpFrame.origin.x : (isV2Stack ? 0.0 : 16.0);
-    CGFloat cardW = (mpFrame.origin.x >= 8.0 || isV2Stack)
-        ? mpFrame.size.width
-        : fmax(120.0, container.bounds.size.width - 32.0);
-    CGFloat cornerR = isV2Stack ? 26.0 : (mpFrame.origin.x >= 8.0 ? 14.0 : 14.0);
-
-    CGRect targetFrame = CGRectMake(cardX, mpMaxY + gap, cardW, rowH);
-    entryRow.hidden = NO;
-    entryRow.alpha = myProfileView.alpha;
-    if (!CGRectEqualToRect(entryRow.frame, targetFrame)) {
-        entryRow.frame = targetFrame;
-    }
-    [entryRow refreshAppearanceWithCornerRadius:cornerR];
-    [container bringSubviewToFront:entryRow];
+    lg_reconcileSettingsContainerLayout(container, myProfileView, entryRow);
 }
 
 static BOOL gPendingSettingsSync = NO;
@@ -530,7 +611,158 @@ static void lg_scheduleSettingsSyncForPeerInfoNode(id peerInfoNode) {
     });
 }
 
-#pragma mark - 4. Chat List Liquid Glass & Material 3 Expressive Styling (ChatListItemNode + ChatListV2 / ChatListNode)
+#pragma mark - 4. Full-App GlassBackgroundView & LiquidLensView Chrome Styling (Tab Bar, Nav Buttons, Search, Chat Input)
+
+static void lg_styleGlassBackgroundView(UIView *glassBgView) {
+    if (!glassBgView || ![NSThread isMainThread]) return;
+
+    @synchronized (gMountedGlassBgViews) {
+        [gMountedGlassBgViews addObject:glassBgView];
+    }
+
+    UIVisualEffectView *nativeView = objc_getAssociatedObject(glassBgView, kLGGlassBgNativeCacheKey);
+    if (!nativeView) {
+        nativeView = [LGSwiftBridge extractNativeEffectViewFromGlassBackground:glassBgView];
+        if (nativeView) {
+            objc_setAssociatedObject(glassBgView, kLGGlassBgNativeCacheKey, nativeView, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+    if (!nativeView) return;
+
+    UIView *m3Fill = objc_getAssociatedObject(glassBgView, kLGGlassBgM3FillKey);
+    LGConfig *cfg = [LGConfig shared];
+
+    if (!cfg.customUIEnabled || ![LGSwiftBridge isGlassBackgroundVisible:glassBgView]) {
+        m3Fill.hidden = YES;
+        return;
+    }
+
+    CGRect b = (nativeView.bounds.size.width > 1.0 && nativeView.bounds.size.height > 1.0)
+        ? nativeView.bounds
+        : glassBgView.bounds;
+    if (b.size.width < 4.0 || b.size.height < 4.0) return;
+
+    CGFloat minSide = fmin(b.size.width, b.size.height);
+    BOOL isPureGlass = (cfg.visualMode == LGVisualModeLiquidGlassFocus);
+    BOOL isPureM3    = (cfg.visualMode == LGVisualModeMaterialYouFocus);
+
+    // Shape rule:
+    // - Liquid Glass: Full Apple continuous capsule (minSide * 0.5)
+    // - Hybrid & Material 3: Genuine Material 3 Expressive squircle/container radii (14pt icon buttons / 18pt bars & tab bar)
+    CGFloat targetRadius = 0.0;
+    if (isPureGlass) {
+        targetRadius = minSide * 0.5;
+    } else {
+        BOOL isCompactIconBtn = (fabs(b.size.width - b.size.height) <= 8.0 && minSide <= 58.0);
+        targetRadius = isCompactIconBtn ? fmin(14.0, minSide * 0.34) : fmin(18.0, minSide * 0.40);
+    }
+
+    LGMaterialYouPalette *palette = [LGMaterialYouPalette currentPaletteForTraitCollection:glassBgView.traitCollection];
+
+    // IMPORTANT: Never set nativeView.hidden = YES (GlassBackgroundView.hitTest routes touches through nativeView!)
+    nativeView.hidden = NO;
+    nativeView.layer.mask = nil;
+    nativeView.layer.cornerCurve = kCACornerCurveContinuous;
+    nativeView.layer.cornerRadius = targetRadius;
+    [LGLiquidGlassView applyCornerConfigurationToView:nativeView
+                                              topLeft:targetRadius
+                                             topRight:targetRadius
+                                          bottomRight:targetRadius
+                                           bottomLeft:targetRadius];
+
+    if (isPureM3) {
+        if (!m3Fill) {
+            m3Fill = [[UIView alloc] initWithFrame:nativeView.bounds];
+            m3Fill.userInteractionEnabled = NO;
+            m3Fill.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            m3Fill.layer.cornerCurve = kCACornerCurveContinuous;
+            objc_setAssociatedObject(glassBgView, kLGGlassBgM3FillKey, m3Fill, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [nativeView.contentView insertSubview:m3Fill atIndex:0];
+        } else if (m3Fill.superview != nativeView.contentView) {
+            [nativeView.contentView insertSubview:m3Fill atIndex:0];
+        } else {
+            [nativeView.contentView sendSubviewToBack:m3Fill];
+        }
+        m3Fill.hidden = NO;
+        m3Fill.frame = nativeView.bounds;
+        m3Fill.backgroundColor = palette.surfaceContainerHigh;
+        m3Fill.layer.cornerRadius = targetRadius;
+        m3Fill.layer.borderWidth = 1.0;
+        m3Fill.layer.borderColor = [palette.outlineVariant colorWithAlphaComponent:(palette.isDark ? 0.55 : 0.45)].CGColor;
+    } else {
+        m3Fill.hidden = YES;
+
+        BOOL useClear = isPureGlass || cfg.clearCrystalLens;
+        UIColor *glassTint = isPureGlass
+            ? nil
+            : [palette.primary colorWithAlphaComponent:0.14 * fmin(fmax(cfg.glassBlurIntensity, 0.15), 0.90)];
+        UIVisualEffect *desiredEffect = [LGLiquidGlassView makeNativeGlassEffectWithClearStyle:useClear
+                                                                                     tintColor:glassTint
+                                                                                   interactive:cfg.interactiveFlexGlass];
+        if (desiredEffect) {
+            NSString *effectStamp = [NSString stringWithFormat:@"%llu_%ld_%d_%.2f_%ld",
+                                     (unsigned long long)gConfigGeneration,
+                                     (long)cfg.visualMode,
+                                     (int)useClear,
+                                     targetRadius,
+                                     (long)glassBgView.traitCollection.userInterfaceStyle];
+            NSString *prevStamp = objc_getAssociatedObject(glassBgView, kLGGlassBgStampKey);
+            if (![effectStamp isEqualToString:prevStamp] || nativeView.effect == nil) {
+                objc_setAssociatedObject(glassBgView, kLGGlassBgStampKey, effectStamp, OBJC_ASSOCIATION_COPY_NONATOMIC);
+                gIsMutatingGlassBgEffect = YES;
+                nativeView.effect = desiredEffect;
+                gIsMutatingGlassBgEffect = NO;
+            }
+        }
+    }
+}
+
+static void lg_styleLiquidLensTabBarView(UIView *lensView) {
+    if (!lensView || ![NSThread isMainThread]) return;
+
+    @synchronized (gMountedLiquidLensViews) {
+        [gMountedLiquidLensViews addObject:lensView];
+    }
+
+    UIView *restingPill = [LGSwiftBridge extractRestingPillFromLiquidLensView:lensView];
+    if (!restingPill) return;
+
+    UIView *m3ActivePill = objc_getAssociatedObject(restingPill, kLGLiquidLensPillKey);
+    LGConfig *cfg = [LGConfig shared];
+
+    if (!cfg.customUIEnabled || cfg.visualMode == LGVisualModeLiquidGlassFocus) {
+        // Pure Liquid Glass mode: keep Apple/Telegram's crystal resting lens untouched
+        m3ActivePill.hidden = YES;
+        return;
+    }
+
+    if (!m3ActivePill) {
+        m3ActivePill = [[UIView alloc] initWithFrame:restingPill.bounds];
+        m3ActivePill.userInteractionEnabled = NO;
+        m3ActivePill.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        m3ActivePill.layer.cornerCurve = kCACornerCurveContinuous;
+        objc_setAssociatedObject(restingPill, kLGLiquidLensPillKey, m3ActivePill, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [restingPill insertSubview:m3ActivePill atIndex:0];
+    }
+
+    LGMaterialYouPalette *p = [LGMaterialYouPalette currentPaletteForTraitCollection:lensView.traitCollection];
+    BOOL isPureM3 = (cfg.visualMode == LGVisualModeMaterialYouFocus);
+
+    m3ActivePill.hidden = NO;
+    m3ActivePill.frame = restingPill.bounds;
+    m3ActivePill.layer.cornerRadius = fmin(14.0, fmin(restingPill.bounds.size.width, restingPill.bounds.size.height) * 0.42);
+    if (isPureM3) {
+        m3ActivePill.backgroundColor = p.secondaryContainer;
+        m3ActivePill.layer.borderWidth = 0.0;
+    } else {
+        // Hybrid: M3 active indicator pill geometry tinted over Liquid Glass!
+        m3ActivePill.backgroundColor = [p.primary colorWithAlphaComponent:(p.isDark ? 0.24 : 0.18)];
+        m3ActivePill.layer.borderWidth = 0.8;
+        m3ActivePill.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:(p.isDark ? 0.28 : 0.55)].CGColor;
+    }
+}
+
+#pragma mark - 5. Ambient Monet Backdrop & Universal List / Settings Card Styling
 
 @interface LGChatListAmbientView : UIView
 @property (nonatomic, strong) CAGradientLayer *baseGradient;
@@ -613,11 +845,11 @@ static void lg_scheduleSettingsSyncForPeerInfoNode(id peerInfoNode) {
 
 @end
 
-static void lg_styleChatListBackdropHost(UIView *hostView) {
+static void lg_styleAmbientBackdropHost(UIView *hostView) {
     if (!hostView || hostView.bounds.size.width < 100.0 || hostView.bounds.size.height < 100.0) return;
 
-    @synchronized (gMountedChatListHosts) {
-        [gMountedChatListHosts addObject:hostView];
+    @synchronized (gMountedAmbientHosts) {
+        [gMountedAmbientHosts addObject:hostView];
     }
 
     LGChatListAmbientView *ambient = objc_getAssociatedObject(hostView, kLGChatListAmbientKey);
@@ -644,16 +876,231 @@ static void lg_styleChatListBackdropHost(UIView *hostView) {
         ambient.frame = hostView.bounds;
     }
 
-    // Clear solid table/list container background so Liquid Glass chat cards refract the Monet ambient orbs!
+    // Clear solid container backgrounds (and narrow margin strips on ItemListController) so glass cards refract Monet orbs!
     hostView.backgroundColor = [UIColor clearColor];
     for (UIView *sub in hostView.subviews) {
-        if (sub != ambient && sub.bounds.size.height > hostView.bounds.size.height * 0.6) {
+        if (sub == ambient) continue;
+        if (sub.bounds.size.height > hostView.bounds.size.height * 0.6) {
             sub.backgroundColor = [UIColor clearColor];
+            for (UIView *nested in sub.subviews) {
+                if (nested.bounds.size.height > hostView.bounds.size.height * 0.6) {
+                    if (nested.bounds.size.width <= 36.0) {
+                        nested.backgroundColor = [UIColor clearColor];
+                        nested.layer.opacity = 0.0f;
+                    } else {
+                        nested.backgroundColor = [UIColor clearColor];
+                    }
+                }
+            }
         }
     }
 
     LGMaterialYouPalette *palette = [LGMaterialYouPalette currentPaletteForTraitCollection:hostView.traitCollection];
     [ambient refreshWithPalette:palette mode:cfg.visualMode];
+}
+
+// Styles Settings section containers (PeerInfoScreenItemSectionContainerNode & ProfileInfoCardView)
+static void lg_styleSettingsSectionCardView(id cardNodeOrView, UIView *cardView) {
+    if (!cardView || cardView.bounds.size.width < 80.0 || cardView.bounds.size.height < 36.0) return;
+
+    @synchronized (gMountedSectionCards) {
+        [gMountedSectionCards addObject:(cardNodeOrView ?: cardView)];
+    }
+
+    LGLiquidGlassView *card = objc_getAssociatedObject(cardView, kLGChatListCardKey);
+    LGConfig *cfg = [LGConfig shared];
+
+    if (!cfg.customUIEnabled) {
+        card.hidden = YES;
+        [LGSwiftBridge setGenericListItemNativeChromeHidden:NO forNode:(cardNodeOrView ?: cardView)];
+        return;
+    }
+
+    [LGSwiftBridge setGenericListItemNativeChromeHidden:YES forNode:(cardNodeOrView ?: cardView)];
+    cardView.backgroundColor = [UIColor clearColor];
+
+    BOOL isPureGlass = (cfg.visualMode == LGVisualModeLiquidGlassFocus);
+    BOOL isPureM3    = (cfg.visualMode == LGVisualModeMaterialYouFocus);
+    LGSurfaceRole role = isPureM3 ? LGSurfaceRoleMaterialTonal : LGSurfaceRoleLiquidChrome;
+
+    if (!card) {
+        card = [[LGLiquidGlassView alloc] initWithRole:role cornerRadius:24.0 interactive:NO];
+        card.userInteractionEnabled = NO;
+        objc_setAssociatedObject(cardView, kLGChatListCardKey, card, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [cardView insertSubview:card atIndex:0];
+    } else {
+        [cardView sendSubviewToBack:card];
+    }
+
+    CGRect targetFrame = cardView.bounds;
+    card.hidden = NO;
+    if (!CGRectEqualToRect(card.frame, targetFrame)) {
+        card.frame = targetFrame;
+    }
+
+    CGFloat h = targetFrame.size.height;
+    CGFloat radius = isPureGlass ? fmin(26.0, h * 0.5) : (isPureM3 ? 24.0 : 20.0);
+
+    NSString *stamp = [NSString stringWithFormat:@"sec_%llu_%ld_%.1f_%.1f_%ld",
+                       (unsigned long long)gConfigGeneration,
+                       (long)cfg.visualMode,
+                       targetFrame.size.width,
+                       h,
+                       (long)cardView.traitCollection.userInterfaceStyle];
+    NSString *prevStamp = objc_getAssociatedObject(cardView, kLGChatListStampKey);
+    if (![stamp isEqualToString:prevStamp]) {
+        objc_setAssociatedObject(cardView, kLGChatListStampKey, stamp, OBJC_ASSOCIATION_COPY_NONATOMIC);
+        LGMaterialYouPalette *p = [LGMaterialYouPalette currentPaletteForTraitCollection:cardView.traitCollection];
+        card.role = role;
+        card.cornerRadius = radius;
+
+        if (isPureM3) {
+            card.customTonalFill = p.surfaceContainerLow;
+            card.customOutlineColor = [p.outlineVariant colorWithAlphaComponent:(p.isDark ? 0.38 : 0.45)];
+        } else if (isPureGlass) {
+            card.customTonalFill = nil;
+            card.customGlassTint = nil;
+            card.customOutlineColor = [UIColor colorWithWhite:1.0 alpha:(p.isDark ? 0.24 : 0.52)];
+        } else {
+            // Hybrid: Material 3 20pt card geometry + real Liquid Glass material
+            card.customTonalFill = nil;
+            card.customGlassTint = [p.surfaceContainerHigh colorWithAlphaComponent:0.14 * cfg.glassBlurIntensity];
+            card.customOutlineColor = [UIColor colorWithWhite:1.0 alpha:(p.isDark ? 0.26 : 0.54)];
+        }
+        [card refreshAppearance];
+    }
+}
+
+static void lg_tintEmbeddedControlsInView(UIView *root, LGMaterialYouPalette *palette, BOOL isPureGlass) {
+    for (UIView *sub in root.subviews) {
+        if ([sub isKindOfClass:[UISwitch class]]) {
+            UISwitch *sw = (UISwitch *)sub;
+            // In Liquid Glass mode, nil restores iOS 27's native green crystal switch; in M3/Hybrid, Monet primary!
+            sw.onTintColor = isPureGlass ? nil : palette.primary;
+        } else if ([sub isKindOfClass:[UISlider class]]) {
+            UISlider *sl = (UISlider *)sub;
+            sl.minimumTrackTintColor = isPureGlass ? nil : palette.primary;
+        } else if (sub.subviews.count > 0 && ![sub isKindOfClass:[LGLiquidGlassView class]]) {
+            lg_tintEmbeddedControlsInView(sub, palette, isPureGlass);
+        }
+    }
+}
+
+// Styles sub-settings rows (ItemList*ItemNode), Contacts rows (ContactsPeerItemNode), and Calls rows (CallListCallItemNode)
+static void lg_styleGenericListRowNode(id itemNode, UIView *itemView, BOOL allowNeighborRefresh) {
+    if (!itemNode || !itemView || itemView.bounds.size.width < 120.0 || itemView.bounds.size.height < 36.0) {
+        return;
+    }
+
+    @synchronized (gMountedGenericRowNodes) {
+        [gMountedGenericRowNodes addObject:itemNode];
+    }
+    objc_setAssociatedObject(itemView, kLGStyledRowMarkerKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    LGLiquidGlassView *card = objc_getAssociatedObject(itemView, kLGChatListCardKey);
+    LGConfig *cfg = [LGConfig shared];
+
+    if (!cfg.customUIEnabled) {
+        card.hidden = YES;
+        [LGSwiftBridge setGenericListItemNativeChromeHidden:NO forNode:itemNode];
+        return;
+    }
+
+    [LGSwiftBridge setGenericListItemNativeChromeHidden:YES forNode:itemNode];
+    itemView.backgroundColor = [UIColor clearColor];
+
+    // Detect vertical adjacency with neighboring styled rows in the same list section
+    BOOL hasAbove = NO;
+    BOOL hasBelow = NO;
+    UIView *aboveNeighbor = nil;
+    UIView *belowNeighbor = nil;
+    CGRect myFrame = itemView.frame;
+    UIView *parent = itemView.superview;
+    if (parent) {
+        for (UIView *sib in parent.subviews) {
+            if (sib == itemView || sib.isHidden || sib.alpha < 0.05) continue;
+            if (!objc_getAssociatedObject(sib, kLGStyledRowMarkerKey)) continue;
+            CGRect sf = sib.frame;
+            if (fabs(CGRectGetMaxY(sf) - CGRectGetMinY(myFrame)) <= 4.5) {
+                hasAbove = YES;
+                aboveNeighbor = sib;
+            } else if (fabs(CGRectGetMinY(sf) - CGRectGetMaxY(myFrame)) <= 4.5) {
+                hasBelow = YES;
+                belowNeighbor = sib;
+            }
+        }
+    }
+
+    BOOL isPureGlass = (cfg.visualMode == LGVisualModeLiquidGlassFocus);
+    BOOL isPureM3    = (cfg.visualMode == LGVisualModeMaterialYouFocus);
+    LGSurfaceRole role = isPureM3 ? LGSurfaceRoleMaterialTonal : LGSurfaceRoleLiquidChrome;
+
+    if (!card) {
+        card = [[LGLiquidGlassView alloc] initWithRole:role cornerRadius:20.0 interactive:NO];
+        card.userInteractionEnabled = NO;
+        objc_setAssociatedObject(itemView, kLGChatListCardKey, card, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [itemView insertSubview:card atIndex:0];
+    } else {
+        [itemView sendSubviewToBack:card];
+    }
+
+    CGFloat hInset = (myFrame.origin.x >= 8.0) ? 0.0 : 10.0;
+    CGFloat vInset = isPureGlass ? 2.0 : 1.0;
+    CGRect targetFrame = CGRectInset(itemView.bounds, hInset, vInset);
+    card.hidden = NO;
+    if (!CGRectEqualToRect(card.frame, targetFrame)) {
+        card.frame = targetFrame;
+    }
+
+    NSInteger slotMask = (hasAbove ? 1 : 0) | (hasBelow ? 2 : 0);
+    NSString *stamp = [NSString stringWithFormat:@"row_%llu_%ld_%ld_%.1f_%.1f_%ld",
+                       (unsigned long long)gConfigGeneration,
+                       (long)cfg.visualMode,
+                       (long)slotMask,
+                       targetFrame.size.width,
+                       targetFrame.size.height,
+                       (long)itemView.traitCollection.userInterfaceStyle];
+    NSString *prevStamp = objc_getAssociatedObject(itemView, kLGChatListStampKey);
+    if (![stamp isEqualToString:prevStamp]) {
+        objc_setAssociatedObject(itemView, kLGChatListStampKey, stamp, OBJC_ASSOCIATION_COPY_NONATOMIC);
+        LGMaterialYouPalette *p = [LGMaterialYouPalette currentPaletteForTraitCollection:itemView.traitCollection];
+        card.role = role;
+
+        if (isPureGlass) {
+            card.cornerRadius = fmin(22.0, targetFrame.size.height * 0.46);
+            card.customTonalFill = nil;
+            card.customGlassTint = nil;
+            card.customOutlineColor = [UIColor colorWithWhite:1.0 alpha:(p.isDark ? 0.22 : 0.50)];
+        } else {
+            CGFloat outerR = 22.0;
+            CGFloat innerR = 6.0;
+            CGFloat topR = hasAbove ? innerR : outerR;
+            CGFloat botR = hasBelow ? innerR : outerR;
+            [card setCornerRadiiTopLeft:topR topRight:topR bottomRight:botR bottomLeft:botR];
+
+            if (isPureM3) {
+                card.customTonalFill = p.surfaceContainerLow;
+                card.customOutlineColor = [p.outlineVariant colorWithAlphaComponent:(p.isDark ? 0.35 : 0.45)];
+            } else {
+                card.customTonalFill = nil;
+                card.customGlassTint = [p.surfaceContainerHigh colorWithAlphaComponent:0.13 * cfg.glassBlurIntensity];
+                card.customOutlineColor = [UIColor colorWithWhite:1.0 alpha:(p.isDark ? 0.25 : 0.52)];
+            }
+        }
+        [card refreshAppearance];
+        lg_tintEmbeddedControlsInView(itemView, p, isPureGlass);
+
+        if (allowNeighborRefresh) {
+            if (aboveNeighbor) {
+                id aboveNode = lg_nodeFromDisplayView(aboveNeighbor);
+                if (aboveNode) lg_styleGenericListRowNode(aboveNode, aboveNeighbor, NO);
+            }
+            if (belowNeighbor) {
+                id belowNode = lg_nodeFromDisplayView(belowNeighbor);
+                if (belowNode) lg_styleGenericListRowNode(belowNode, belowNeighbor, NO);
+            }
+        }
+    }
 }
 
 static void lg_styleChatListItemNode(id itemNode, UIView *itemView) {
@@ -716,7 +1163,6 @@ static void lg_styleChatListItemNode(id itemNode, UIView *itemView) {
         card.role = role;
 
         if (isPureGlass) {
-            // Pure Apple iOS 27 Liquid Glass floating chat plates
             card.cornerRadius = 20.0;
             card.customTonalFill = nil;
             card.customGlassTint = isPinned
@@ -724,7 +1170,6 @@ static void lg_styleChatListItemNode(id itemNode, UIView *itemView) {
                 : nil;
             card.customOutlineColor = [UIColor colorWithWhite:1.0 alpha:(p.isDark ? 0.22 : 0.50)];
         } else {
-            // Material 3 Expressive & Hybrid: M3 grouped section shapes (22pt outer / 6pt inner seams)!
             CGFloat outerR = 22.0;
             CGFloat innerR = 6.0;
             CGFloat topR = isFirst ? outerR : innerR;
@@ -735,7 +1180,6 @@ static void lg_styleChatListItemNode(id itemNode, UIView *itemView) {
                 card.customTonalFill = isPinned ? p.secondaryContainer : p.surfaceContainerLow;
                 card.customOutlineColor = [p.outlineVariant colorWithAlphaComponent:(p.isDark ? 0.35 : 0.45)];
             } else {
-                // Hybrid: M3 grouped shapes + Liquid Glass material!
                 card.customTonalFill = nil;
                 card.customGlassTint = isPinned
                     ? [p.primary colorWithAlphaComponent:0.22 * cfg.glassBlurIntensity]
@@ -747,45 +1191,7 @@ static void lg_styleChatListItemNode(id itemNode, UIView *itemView) {
     }
 }
 
-#pragma mark - 5. Telegram 13.5 Chat Message Bubbles (100% Real Glass in LiquidGlass & Hybrid, Tonal in M3)
-
-static UIView *lg_viewFromNode(id node) {
-    if (!node || ![NSThread isMainThread]) return nil;
-    static SEL isLayerBackedSel = NULL;
-    static SEL isNodeLoadedSel = NULL;
-    static SEL viewSel = NULL;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        isLayerBackedSel = NSSelectorFromString(@"isLayerBacked");
-        isNodeLoadedSel = NSSelectorFromString(@"isNodeLoaded");
-        viewSel = @selector(view);
-    });
-    if ([node respondsToSelector:isLayerBackedSel] &&
-        ((BOOL (*)(id, SEL))objc_msgSend)(node, isLayerBackedSel)) {
-        return nil;
-    }
-    if ([node respondsToSelector:isNodeLoadedSel] &&
-        !((BOOL (*)(id, SEL))objc_msgSend)(node, isNodeLoadedSel)) {
-        return nil;
-    }
-    if ([node respondsToSelector:viewSel]) {
-        return ((UIView *(*)(id, SEL))objc_msgSend)(node, viewSel);
-    }
-    return nil;
-}
-
-static id lg_nodeFromDisplayView(UIView *displayView) {
-    if (!displayView) return nil;
-    static SEL asyncNodeSel = NULL;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        asyncNodeSel = NSSelectorFromString(@"asyncdisplaykit_node");
-    });
-    if ([displayView respondsToSelector:asyncNodeSel]) {
-        return ((id (*)(id, SEL))objc_msgSend)(displayView, asyncNodeSel);
-    }
-    return nil;
-}
+#pragma mark - 6. Telegram 13.5 Chat Message Bubbles (100% Real Glass in LiquidGlass & Hybrid, Tonal in M3)
 
 static void lg_styleChatBubbleBackdropView(UIView *backdropView) {
     if (!backdropView) return;
@@ -826,7 +1232,6 @@ static void lg_styleChatBubbleBackgroundNode(id bgNode, UIView *bgView) {
     LGConfig *cfg = [LGConfig shared];
     NSInteger mask = [LGSwiftBridge extractBubbleMaskFromBackgroundNode:bgNode];
     if (mask == -2) {
-        // Explicit ChatMessageBackgroundType.none (unbubbled sticker / round video): do NOT draw a box!
         glass.hidden = YES;
         return;
     }
@@ -837,10 +1242,6 @@ static void lg_styleChatBubbleBackgroundNode(id bgNode, UIView *bgView) {
     BOOL mergedTop = (mask >= 0) && ((mask & 2) != 0);
     BOOL mergedBottom = (mask >= 0) && ((mask & 4) != 0);
 
-    // Material rule:
-    // - LGVisualModeLiquidGlassFocus: ALL messages use Liquid Glass (LGSurfaceRoleLiquidChrome)
-    // - LGVisualModeAlternatingHybrid: ALL messages use Liquid Glass material with Material 3 shapes!
-    // - LGVisualModeMaterialYouFocus: ALL messages use opaque Material 3 tonal containers
     BOOL isPureM3 = (cfg.visualMode == LGVisualModeMaterialYouFocus);
     BOOL isPureGlass = (cfg.visualMode == LGVisualModeLiquidGlassFocus);
     LGSurfaceRole role = isPureM3 ? LGSurfaceRoleMaterialTonal : LGSurfaceRoleLiquidChrome;
@@ -853,7 +1254,6 @@ static void lg_styleChatBubbleBackgroundNode(id bgNode, UIView *bgView) {
         [bgView addSubview:glass];
     }
 
-    // Hide Telegram's native bubble imageView & outlineImageNode underneath so UIGlassEffect is 100% pure crystal
     for (UIView *sub in bgView.subviews) {
         if (sub != glass) {
             sub.hidden = YES;
@@ -886,9 +1286,6 @@ static void lg_styleChatBubbleBackgroundNode(id bgNode, UIView *bgView) {
         LGMaterialYouPalette *palette = [LGMaterialYouPalette currentPaletteForTraitCollection:bgView.traitCollection];
         glass.role = role;
 
-        // Shape rule:
-        // - Hybrid & Material 3: Material 3 Expressive asymmetric grouped corners (24pt outer / 6pt inner)
-        // - Pure Liquid Glass: Smooth symmetric Apple continuous glass corners
         CGFloat R = cfg.bubbleCornerRadius;
         BOOL useAsymmetricM3 = (!isPureGlass) && cfg.expressiveAsymmetricCorners;
         if (useAsymmetricM3) {
@@ -917,7 +1314,7 @@ static void lg_styleChatBubbleBackgroundNode(id bgNode, UIView *bgView) {
                 : nil;
             glass.customOutlineColor = [UIColor colorWithWhite:1.0 alpha:(palette.isDark ? 0.28 : 0.54)];
         } else {
-            // Hybrid: Material 3 shapes + Liquid Glass material!
+            // Hybrid: Material 3 Expressive shapes + real Liquid Glass material!
             glass.customTonalFill = nil;
             glass.customGlassTint = isOutgoing
                 ? [palette.primary colorWithAlphaComponent:0.24 * cfg.glassBlurIntensity]
@@ -935,8 +1332,6 @@ static void lg_decorateBubbleItemNode(id bubbleNode, UIView *bubbleView) {
         [gMountedBubbleNodes addObject:bubbleNode];
     }
 
-    // Directly synchronize backgroundNode, backdropNode & shadowNode on EVERY bubble layout pass
-    // so 100% of incoming and outgoing bubbles always render in real Liquid Glass / M3!
     BOOL customUI = [LGConfig shared].customUIEnabled;
     id backdropNode = [LGSwiftBridge extractBackdropNodeFromBubbleNode:bubbleNode];
     if (backdropNode) {
@@ -967,7 +1362,8 @@ static void lg_decorateBubbleItemNode(id bubbleNode, UIView *bubbleView) {
     int32_t msgId = info.messageId;
     NSString *peerKey = info.peerKey.length > 0 ? info.peerKey : @"tg_chat";
 
-    if (info.text.length > 0 && [LGConfig shared].editHistoryEnabled) {
+    // Record snapshot ONLY when message is not mid-stream (e.g. PendingProcessingMessageAttribute)
+    if (info.text.length > 0 && !info.isStreamingPending && [LGConfig shared].editHistoryEnabled) {
         [[LGMessageVault shared] recordSnapshotForMessage:msgId
                                                   peerKey:peerKey
                                                      text:info.text
@@ -976,10 +1372,9 @@ static void lg_decorateBubbleItemNode(id bubbleNode, UIView *bubbleView) {
     }
 
     BOOL isDel = [[LGMessageVault shared] isMessageDeletedAnyScope:msgId];
+    // IMPORTANT: Show edit badge ONLY when LiquidGram itself captured >= 2 distinct text snapshots!
+    // Never guess or mark messages whose change history is unknown.
     NSUInteger edits = [[LGMessageVault shared] editCountForMessage:msgId peerKey:peerKey];
-    if (edits == 0 && info.isEditedInTelegram) {
-        edits = 1;
-    }
 
     LGBubbleStatusBadgeView *badge = objc_getAssociatedObject(bubbleView, kLGBubbleBadgeKey);
     if (!isDel && edits == 0) {
@@ -1011,60 +1406,66 @@ static void lg_decorateBubbleItemNode(id bubbleNode, UIView *bubbleView) {
 
 static void lg_refreshAllMountedSurfaces(void) {
     NSArray *bubbles = nil;
-    @synchronized (gMountedBubbleNodes) {
-        bubbles = [gMountedBubbleNodes allObjects];
-    }
+    @synchronized (gMountedBubbleNodes) { bubbles = [gMountedBubbleNodes allObjects]; }
     for (id node in bubbles) {
         UIView *v = lg_viewFromNode(node);
-        if (v && v.window) {
-            lg_decorateBubbleItemNode(node, v);
-        }
+        if (v && v.window) lg_decorateBubbleItemNode(node, v);
     }
 
     NSArray *backdrops = nil;
-    @synchronized (gMountedBackdropViews) {
-        backdrops = [gMountedBackdropViews allObjects];
-    }
+    @synchronized (gMountedBackdropViews) { backdrops = [gMountedBackdropViews allObjects]; }
     for (UIView *bdView in backdrops) {
         lg_styleChatBubbleBackdropView(bdView);
     }
 
     NSArray *bgs = nil;
-    @synchronized (gMountedBgNodes) {
-        bgs = [gMountedBgNodes allObjects];
-    }
+    @synchronized (gMountedBgNodes) { bgs = [gMountedBgNodes allObjects]; }
     for (id bgNode in bgs) {
         UIView *v = lg_viewFromNode(bgNode);
-        if (v && v.window) {
-            lg_styleChatBubbleBackgroundNode(bgNode, v);
-        }
+        if (v && v.window) lg_styleChatBubbleBackgroundNode(bgNode, v);
     }
 
-    NSArray *chatHosts = nil;
-    @synchronized (gMountedChatListHosts) {
-        chatHosts = [gMountedChatListHosts allObjects];
-    }
-    for (UIView *hv in chatHosts) {
-        if (hv.window) {
-            lg_styleChatListBackdropHost(hv);
-        }
+    NSArray *ambientHosts = nil;
+    @synchronized (gMountedAmbientHosts) { ambientHosts = [gMountedAmbientHosts allObjects]; }
+    for (UIView *hv in ambientHosts) {
+        if (hv.window) lg_styleAmbientBackdropHost(hv);
     }
 
     NSArray *chatRows = nil;
-    @synchronized (gMountedChatListNodes) {
-        chatRows = [gMountedChatListNodes allObjects];
-    }
+    @synchronized (gMountedChatListNodes) { chatRows = [gMountedChatListNodes allObjects]; }
     for (id rowNode in chatRows) {
         UIView *v = lg_viewFromNode(rowNode);
-        if (v && v.window) {
-            lg_styleChatListItemNode(rowNode, v);
-        }
+        if (v && v.window) lg_styleChatListItemNode(rowNode, v);
+    }
+
+    NSArray *genericRows = nil;
+    @synchronized (gMountedGenericRowNodes) { genericRows = [gMountedGenericRowNodes allObjects]; }
+    for (id rowNode in genericRows) {
+        UIView *v = lg_viewFromNode(rowNode);
+        if (v && v.window) lg_styleGenericListRowNode(rowNode, v, NO);
+    }
+
+    NSArray *sectionCards = nil;
+    @synchronized (gMountedSectionCards) { sectionCards = [gMountedSectionCards allObjects]; }
+    for (id obj in sectionCards) {
+        UIView *v = [obj isKindOfClass:[UIView class]] ? (UIView *)obj : lg_viewFromNode(obj);
+        if (v && v.window) lg_styleSettingsSectionCardView(obj, v);
+    }
+
+    NSArray *glassBgs = nil;
+    @synchronized (gMountedGlassBgViews) { glassBgs = [gMountedGlassBgViews allObjects]; }
+    for (UIView *gb in glassBgs) {
+        if (gb.window) lg_styleGlassBackgroundView(gb);
+    }
+
+    NSArray *lenses = nil;
+    @synchronized (gMountedLiquidLensViews) { lenses = [gMountedLiquidLensViews allObjects]; }
+    for (UIView *lv in lenses) {
+        if (lv.window) lg_styleLiquidLensTabBarView(lv);
     }
 
     NSArray *settingsTargets = nil;
-    @synchronized (gMountedSettingsTargets) {
-        settingsTargets = [gMountedSettingsTargets allObjects];
-    }
+    @synchronized (gMountedSettingsTargets) { settingsTargets = [gMountedSettingsTargets allObjects]; }
     for (id target in settingsTargets) {
         lg_syncSettingsEntryRowInTarget(target);
     }
@@ -1087,7 +1488,7 @@ static void lg_tryExtractWallpaperSeed(UIView *wallpaperView) {
     }
 }
 
-#pragma mark - 6. Layout Hooks (_ASDisplayView + ProfileSectionStackView + ChatListV2PageView)
+#pragma mark - 7. Display & Chrome Layout Hooks (Entire Telegram 13.5 App)
 
 static void (*orig_ASDisplayViewLayoutSubviews)(UIView *, SEL) = NULL;
 
@@ -1119,15 +1520,17 @@ static void hook_ASDisplayViewLayoutSubviews(UIView *self, SEL _cmd) {
                strstr(clsName, "AuthorNode") == NULL &&
                strstr(clsName, "TopicItemNode") == NULL) {
         lg_styleChatListItemNode(node, self);
-    } else if (strstr(clsName, "ChatListNode") != NULL &&
-               strstr(clsName, "Interaction") == NULL &&
-               strstr(clsName, "Activities") == NULL) {
-        lg_styleChatListBackdropHost(self);
+    } else if ((strstr(clsName, "ChatListNode") != NULL &&
+                strstr(clsName, "Interaction") == NULL &&
+                strstr(clsName, "Activities") == NULL) ||
+               strstr(clsName, "ContactListNode") != NULL ||
+               strstr(clsName, "CallListControllerNode") != NULL) {
+        lg_styleAmbientBackdropHost(self);
     } else if (strstr(clsName, "PeerInfoScreenNode") != NULL) {
+        lg_styleAmbientBackdropHost(self);
         lg_scheduleSettingsSyncForPeerInfoNode(node);
-    } else if (strstr(clsName, "PeerInfoScreenItemSectionContainerNode") != NULL ||
-               strstr(clsName, "PeerInfoScrollNode") != NULL) {
-        // Walk up superview chain to locate enclosing PeerInfoScreenNode
+    } else if (strstr(clsName, "PeerInfoScreenItemSectionContainerNode") != NULL) {
+        lg_styleSettingsSectionCardView(node, self);
         UIView *cur = self.superview;
         for (int depth = 0; depth < 4 && cur != nil; depth++) {
             id parentNode = lg_nodeFromDisplayView(cur);
@@ -1137,6 +1540,47 @@ static void hook_ASDisplayViewLayoutSubviews(UIView *self, SEL _cmd) {
             }
             cur = cur.superview;
         }
+    } else if (strstr(clsName, "PeerInfoScrollNode") != NULL) {
+        self.backgroundColor = [UIColor clearColor];
+        UIView *cur = self.superview;
+        for (int depth = 0; depth < 4 && cur != nil; depth++) {
+            id parentNode = lg_nodeFromDisplayView(cur);
+            if (parentNode && strstr(object_getClassName(parentNode), "PeerInfoScreenNode") != NULL) {
+                lg_scheduleSettingsSyncForPeerInfoNode(parentNode);
+                break;
+            }
+            cur = cur.superview;
+        }
+    } else if (strstr(clsName, "ItemListDisclosureItemNode") != NULL ||
+               strstr(clsName, "ItemListSwitchItemNode") != NULL ||
+               strstr(clsName, "ItemListActionItemNode") != NULL ||
+               strstr(clsName, "ItemListCheckboxItemNode") != NULL ||
+               strstr(clsName, "ItemListTextWithLabelItemNode") != NULL ||
+               strstr(clsName, "ContactsPeerItemNode") != NULL ||
+               strstr(clsName, "ContactListActionItemNode") != NULL ||
+               strstr(clsName, "CallListCallItemNode") != NULL) {
+        lg_styleGenericListRowNode(node, self, YES);
+    }
+}
+
+static void (*orig_ItemListControllerNodeViewLayoutSubviews)(UIView *, SEL) = NULL;
+static void hook_ItemListControllerNodeViewLayoutSubviews(UIView *self, SEL _cmd) {
+    if (orig_ItemListControllerNodeViewLayoutSubviews) {
+        orig_ItemListControllerNodeViewLayoutSubviews(self, _cmd);
+    }
+    if ([NSThread isMainThread]) {
+        [LGSwiftBridge setItemListControllerOverlaysHidden:[LGConfig shared].customUIEnabled forView:self];
+        lg_styleAmbientBackdropHost(self);
+    }
+}
+
+static void (*orig_SettingsScreenV2LayoutSubviews)(UIView *, SEL) = NULL;
+static void hook_SettingsScreenV2LayoutSubviews(UIView *self, SEL _cmd) {
+    if (orig_SettingsScreenV2LayoutSubviews) {
+        orig_SettingsScreenV2LayoutSubviews(self, _cmd);
+    }
+    if ([NSThread isMainThread]) {
+        lg_styleAmbientBackdropHost(self);
     }
 }
 
@@ -1165,13 +1609,71 @@ static void hook_ProfileSectionStackLayoutSubviews(UIView *self, SEL _cmd) {
 }
 
 static void (*orig_ChatListV2PageLayoutSubviews)(UIView *, SEL) = NULL;
-
 static void hook_ChatListV2PageLayoutSubviews(UIView *self, SEL _cmd) {
     if (orig_ChatListV2PageLayoutSubviews) {
         orig_ChatListV2PageLayoutSubviews(self, _cmd);
     }
     if ([NSThread isMainThread]) {
-        lg_styleChatListBackdropHost(self);
+        lg_styleAmbientBackdropHost(self);
+    }
+}
+
+static void (*orig_GlassBgSetFrame)(UIView *, SEL, CGRect) = NULL;
+static void hook_GlassBgSetFrame(UIView *self, SEL _cmd, CGRect frame) {
+    if (orig_GlassBgSetFrame) {
+        orig_GlassBgSetFrame(self, _cmd, frame);
+    }
+    if ([NSThread isMainThread]) {
+        lg_styleGlassBackgroundView(self);
+    }
+}
+
+static void (*orig_GlassBgSetBounds)(UIView *, SEL, CGRect) = NULL;
+static void hook_GlassBgSetBounds(UIView *self, SEL _cmd, CGRect bounds) {
+    if (orig_GlassBgSetBounds) {
+        orig_GlassBgSetBounds(self, _cmd, bounds);
+    }
+    if ([NSThread isMainThread]) {
+        lg_styleGlassBackgroundView(self);
+    }
+}
+
+static void (*orig_VEVLayoutSubviews)(UIVisualEffectView *, SEL) = NULL;
+static void hook_VEVLayoutSubviews(UIVisualEffectView *self, SEL _cmd) {
+    if (orig_VEVLayoutSubviews) {
+        orig_VEVLayoutSubviews(self, _cmd);
+    }
+    if (gGlassBgViewClass != Nil && [NSThread isMainThread]) {
+        UIView *p1 = self.superview;
+        UIView *p2 = p1 ? p1.superview : nil;
+        if (p2 && object_getClass(p2) == gGlassBgViewClass) {
+            lg_styleGlassBackgroundView(p2);
+        }
+    }
+}
+
+static void (*orig_VEVSetEffect)(UIVisualEffectView *, SEL, UIVisualEffect *) = NULL;
+static void hook_VEVSetEffect(UIVisualEffectView *self, SEL _cmd, UIVisualEffect *effect) {
+    if (orig_VEVSetEffect) {
+        orig_VEVSetEffect(self, _cmd, effect);
+    }
+    if (!gIsMutatingGlassBgEffect && effect != nil && gGlassBgViewClass != Nil && [NSThread isMainThread]) {
+        UIView *p1 = self.superview;
+        UIView *p2 = p1 ? p1.superview : nil;
+        if (p2 && object_getClass(p2) == gGlassBgViewClass) {
+            objc_setAssociatedObject(p2, kLGGlassBgStampKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+            lg_styleGlassBackgroundView(p2);
+        }
+    }
+}
+
+static void (*orig_LiquidLensLayoutSubviews)(UIView *, SEL) = NULL;
+static void hook_LiquidLensLayoutSubviews(UIView *self, SEL _cmd) {
+    if (orig_LiquidLensLayoutSubviews) {
+        orig_LiquidLensLayoutSubviews(self, _cmd);
+    }
+    if ([NSThread isMainThread]) {
+        lg_styleLiquidLensTabBarView(self);
     }
 }
 
@@ -1183,6 +1685,50 @@ static void lg_installDisplayHooksIfNeeded(void) {
                 displayViewCls,
                 @selector(layoutSubviews),
                 (IMP)hook_ASDisplayViewLayoutSubviews
+            );
+        }
+    }
+
+    if (!orig_ASDisplayLayerSetPosition) {
+        Class displayLayerCls = objc_getClass("_ASDisplayLayer");
+        if (displayLayerCls) {
+            orig_ASDisplayLayerSetPosition = (void (*)(CALayer *, SEL, CGPoint))lg_swizzleInstanceMethod(
+                displayLayerCls,
+                @selector(setPosition:),
+                (IMP)hook_ASDisplayLayerSetPosition
+            );
+        }
+    }
+
+    if (!orig_ASScrollViewSetContentSize) {
+        Class asScrollCls = objc_getClass("ASScrollView");
+        if (asScrollCls) {
+            orig_ASScrollViewSetContentSize = (void (*)(UIScrollView *, SEL, CGSize))lg_swizzleInstanceMethod(
+                asScrollCls,
+                @selector(setContentSize:),
+                (IMP)hook_ASScrollViewSetContentSize
+            );
+        }
+    }
+
+    if (!orig_ItemListControllerNodeViewLayoutSubviews) {
+        Class itemListViewCls = objc_getClass("_TtC10ItemListUI26ItemListControllerNodeView");
+        if (itemListViewCls) {
+            orig_ItemListControllerNodeViewLayoutSubviews = (void (*)(UIView *, SEL))lg_swizzleInstanceMethod(
+                itemListViewCls,
+                @selector(layoutSubviews),
+                (IMP)hook_ItemListControllerNodeViewLayoutSubviews
+            );
+        }
+    }
+
+    if (!orig_SettingsScreenV2LayoutSubviews) {
+        Class settingsV2Cls = objc_getClass("_TtCC13ProfileScreen23SettingsScreenComponent4View");
+        if (settingsV2Cls) {
+            orig_SettingsScreenV2LayoutSubviews = (void (*)(UIView *, SEL))lg_swizzleInstanceMethod(
+                settingsV2Cls,
+                @selector(layoutSubviews),
+                (IMP)hook_SettingsScreenV2LayoutSubviews
             );
         }
     }
@@ -1203,6 +1749,17 @@ static void lg_installDisplayHooksIfNeeded(void) {
         }
     }
 
+    if (!orig_ProfileInfoCardSetFrame) {
+        Class cardCls = objc_getClass("_TtC13ProfileScreen19ProfileInfoCardView");
+        if (cardCls) {
+            orig_ProfileInfoCardSetFrame = (void (*)(UIView *, SEL, CGRect))lg_swizzleInstanceMethod(
+                cardCls,
+                @selector(setFrame:),
+                (IMP)hook_ProfileInfoCardSetFrame
+            );
+        }
+    }
+
     if (!orig_ChatListV2PageLayoutSubviews) {
         Class chatV2PageCls = objc_getClass("_TtC16ChatListV2Screen18ChatListV2PageView");
         if (chatV2PageCls) {
@@ -1213,117 +1770,54 @@ static void lg_installDisplayHooksIfNeeded(void) {
             );
         }
     }
+
+    if (!gGlassBgViewClass) {
+        gGlassBgViewClass = objc_getClass("_TtC24GlassBackgroundComponent19GlassBackgroundView");
+        if (gGlassBgViewClass) {
+            orig_GlassBgSetFrame = (void (*)(UIView *, SEL, CGRect))lg_swizzleInstanceMethod(
+                gGlassBgViewClass,
+                @selector(setFrame:),
+                (IMP)hook_GlassBgSetFrame
+            );
+            orig_GlassBgSetBounds = (void (*)(UIView *, SEL, CGRect))lg_swizzleInstanceMethod(
+                gGlassBgViewClass,
+                @selector(setBounds:),
+                (IMP)hook_GlassBgSetBounds
+            );
+        }
+    }
+
+    if (!orig_VEVLayoutSubviews) {
+        orig_VEVLayoutSubviews = (void (*)(UIVisualEffectView *, SEL))lg_swizzleInstanceMethod(
+            [UIVisualEffectView class],
+            @selector(layoutSubviews),
+            (IMP)hook_VEVLayoutSubviews
+        );
+        orig_VEVSetEffect = (void (*)(UIVisualEffectView *, SEL, UIVisualEffect *))lg_swizzleInstanceMethod(
+            [UIVisualEffectView class],
+            @selector(setEffect:),
+            (IMP)hook_VEVSetEffect
+        );
+    }
+
+    if (!orig_LiquidLensLayoutSubviews) {
+        Class lensCls = objc_getClass("_TtC10LiquidLens14LiquidLensView");
+        if (lensCls) {
+            orig_LiquidLensLayoutSubviews = (void (*)(UIView *, SEL))lg_swizzleInstanceMethod(
+                lensCls,
+                @selector(layoutSubviews),
+                (IMP)hook_LiquidLensLayoutSubviews
+            );
+        }
+    }
 }
 
-#pragma mark - 7. Unblockable Touch Monitor in -[UIApplication sendEvent:] (Settings Tab Hold + 2-Finger Hold)
+#pragma mark - 8. Lightweight Lazy Hook Installer on First Event (No Toast, No Long-Press Trigger)
 
 static void (*orig_UIApplicationSendEvent)(UIApplication *, SEL, UIEvent *) = NULL;
-static BOOL gHoldArmed = NO;
-static int gHoldMode = 0;
-static uint64_t gHoldGeneration = 0;
-static CGPoint gHoldStartPt0 = {0, 0};
-static CGPoint gHoldStartPt1 = {0, 0};
-static __weak UITouch *gTrackedTouch0 = nil;
-static __weak UITouch *gTrackedTouch1 = nil;
-
-static CGPoint lg_screenPointForTouch(UITouch *touch, CGSize *outScreenSize) {
-    UIWindow *w = touch.window;
-    if (w && w.bounds.size.width > 0 && w.bounds.size.height > 0) {
-        if (outScreenSize) *outScreenSize = w.bounds.size;
-        return [touch locationInView:w];
-    }
-    if (outScreenSize) *outScreenSize = [UIScreen mainScreen].bounds.size;
-    return [touch locationInView:nil];
-}
 
 static void hook_UIApplicationSendEvent(UIApplication *self, SEL _cmd, UIEvent *event) {
     lg_installDisplayHooksIfNeeded();
-
-    if (event.type == UIEventTypeTouches && ![LGSettingsViewController isOverlayWindowActive]) {
-        [[LGInteractionCoordinator shared] showLaunchToastOnce];
-
-        NSSet<UITouch *> *allTouches = [event allTouches];
-        NSMutableArray<UITouch *> *active = [NSMutableArray arrayWithCapacity:allTouches.count];
-        for (UITouch *t in allTouches) {
-            if (t.phase != UITouchPhaseEnded && t.phase != UITouchPhaseCancelled) {
-                [active addObject:t];
-            }
-        }
-
-        if (active.count == 0 || active.count > 2) {
-            gHoldArmed = NO;
-            gHoldMode = 0;
-            gHoldGeneration++;
-        } else if (active.count == 2) {
-            UITouch *t0 = active[0];
-            UITouch *t1 = active[1];
-            CGSize sz = CGSizeZero;
-            CGPoint p0 = lg_screenPointForTouch(t0, &sz);
-            CGPoint p1 = lg_screenPointForTouch(t1, NULL);
-
-            if (gHoldMode != 2) {
-                gHoldArmed = YES;
-                gHoldMode = 2;
-                gTrackedTouch0 = t0;
-                gTrackedTouch1 = t1;
-                gHoldStartPt0 = p0;
-                gHoldStartPt1 = p1;
-                uint64_t expectedGen = ++gHoldGeneration;
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.48 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                    if (gHoldArmed && gHoldMode == 2 && gHoldGeneration == expectedGen) {
-                        gHoldArmed = NO;
-                        gHoldMode = 0;
-                        gHoldGeneration++;
-                        [LGSettingsViewController presentFromTopMostController];
-                    }
-                });
-            } else if (gHoldArmed) {
-                CGPoint cur0 = (t0 == gTrackedTouch0) ? p0 : p1;
-                CGPoint cur1 = (t0 == gTrackedTouch0) ? p1 : p0;
-                if (hypot(cur0.x - gHoldStartPt0.x, cur0.y - gHoldStartPt0.y) > 22.0 ||
-                    hypot(cur1.x - gHoldStartPt1.x, cur1.y - gHoldStartPt1.y) > 22.0) {
-                    gHoldArmed = NO;
-                    gHoldGeneration++;
-                }
-            }
-        } else if (active.count == 1) {
-            UITouch *t = active[0];
-            CGSize screenSz = CGSizeZero;
-            CGPoint pt = lg_screenPointForTouch(t, &screenSz);
-
-            if (gHoldMode == 2) {
-                gHoldArmed = NO;
-                gHoldMode = 0;
-                gHoldGeneration++;
-            }
-
-            if (t.phase == UITouchPhaseBegan) {
-                BOOL inBottomBar = (screenSz.height > 200.0 && pt.y >= screenSz.height - 106.0);
-                BOOL inRightSettingsTab = (screenSz.width > 200.0 && pt.x >= screenSz.width * 0.70);
-                if (inBottomBar && inRightSettingsTab) {
-                    gHoldArmed = YES;
-                    gHoldMode = 1;
-                    gTrackedTouch0 = t;
-                    gHoldStartPt0 = pt;
-                    uint64_t expectedGen = ++gHoldGeneration;
-                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.46 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                        if (gHoldArmed && gHoldMode == 1 && gHoldGeneration == expectedGen) {
-                            gHoldArmed = NO;
-                            gHoldMode = 0;
-                            gHoldGeneration++;
-                            [LGSettingsViewController presentFromTopMostController];
-                        }
-                    });
-                }
-            } else if (gHoldArmed && gHoldMode == 1 && t.phase == UITouchPhaseMoved) {
-                if (hypot(pt.x - gHoldStartPt0.x, pt.y - gHoldStartPt0.y) > 16.0) {
-                    gHoldArmed = NO;
-                    gHoldGeneration++;
-                }
-            }
-        }
-    }
-
     if (orig_UIApplicationSendEvent) {
         orig_UIApplicationSendEvent(self, _cmd, event);
     }
@@ -1340,8 +1834,12 @@ static void LiquidGramInitialize(void) {
         gMountedBgNodes         = [NSHashTable weakObjectsHashTable];
         gMountedBackdropViews   = [NSHashTable weakObjectsHashTable];
         gMountedChatListNodes   = [NSHashTable weakObjectsHashTable];
-        gMountedChatListHosts   = [NSHashTable weakObjectsHashTable];
+        gMountedGenericRowNodes = [NSHashTable weakObjectsHashTable];
+        gMountedSectionCards    = [NSHashTable weakObjectsHashTable];
+        gMountedAmbientHosts    = [NSHashTable weakObjectsHashTable];
         gMountedSettingsTargets = [NSHashTable weakObjectsHashTable];
+        gMountedGlassBgViews    = [NSHashTable weakObjectsHashTable];
+        gMountedLiquidLensViews = [NSHashTable weakObjectsHashTable];
         (void)[LGConfig shared];
 
         lg_installMTProtoHooks(NO);
@@ -1374,9 +1872,6 @@ static void LiquidGramInitialize(void) {
                                                       usingBlock:^(__unused NSNotification *note) {
             lg_installMTProtoHooks(YES);
             lg_installDisplayHooksIfNeeded();
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                [[LGInteractionCoordinator shared] showLaunchToastOnce];
-            });
         }];
 
         if (@available(iOS 13.0, *)) {
@@ -1386,9 +1881,6 @@ static void LiquidGramInitialize(void) {
                                                           usingBlock:^(__unused NSNotification *note) {
                 lg_installMTProtoHooks(YES);
                 lg_installDisplayHooksIfNeeded();
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                    [[LGInteractionCoordinator shared] showLaunchToastOnce];
-                });
             }];
         }
     }

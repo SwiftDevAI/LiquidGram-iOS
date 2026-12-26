@@ -8,12 +8,13 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy) NSString *text;
 @property (nonatomic, assign) int32_t timestamp;
 @property (nonatomic, assign) BOOL isEditedInTelegram;
+@property (nonatomic, assign) BOOL isStreamingPending;
 @end
 
 @interface LGSwiftBridge : NSObject
 
 /**
- * Extracts Postbox.Message info (messageId, peerKey, text, edited attribute) from ChatMessageBubbleItemNode.
+ * Extracts Postbox.Message info (messageId, peerKey, text, streaming state) from ChatMessageBubbleItemNode.
  */
 + (nullable LGBubbleExtractedInfo *)extractMessageInfoFromNode:(id)node;
 
@@ -57,7 +58,6 @@ NS_ASSUME_NONNULL_BEGIN
  *     bit 1 (2) = isLast
  *     bit 2 (4) = isPinned
  *     bit 3 (8) = nextIsPinned
- *     bit 4 (16) = prevIsPinned (inferred when not first and pinned)
  */
 + (NSInteger)extractChatListRowMaskFromItemNode:(nullable id)chatListItemNode;
 
@@ -65,6 +65,29 @@ NS_ASSUME_NONNULL_BEGIN
  * Hides or restores ChatListItemNode's layer-backed flat backgroundNode & separatorNode layers.
  */
 + (void)setChatListItemNativeChromeHidden:(BOOL)hidden forItemNode:(nullable id)chatListItemNode;
+
+/**
+ * Hides or restores native backgrounds, stripes, masks, and separators on generic Telegram list/settings nodes
+ * (PeerInfoScreenItemSectionContainerNode, ItemList*ItemNode, ContactsPeerItemNode, CallListCallItemNode, ChatMessageDateHeaderNodeImpl).
+ */
++ (void)setGenericListItemNativeChromeHidden:(BOOL)hidden forNode:(nullable id)itemNode;
+
+/**
+ * Hides or restores ItemListControllerNode's opaque left/right margin overlays so sub-settings screens show
+ * seamless edge-to-edge Liquid Glass / Material 3 ambient backdrops.
+ */
++ (void)setItemListControllerOverlaysHidden:(BOOL)hidden forView:(nullable UIView *)controllerView;
+
+/**
+ * Extracts GlassBackgroundView.nativeView (UIVisualEffectView) and checks GlassBackgroundView.params.isVisible.
+ */
++ (nullable UIVisualEffectView *)extractNativeEffectViewFromGlassBackground:(nullable id)glassBgView;
++ (BOOL)isGlassBackgroundVisible:(nullable id)glassBgView;
+
+/**
+ * Extracts LiquidLensView.restingBackgroundView (the active selected tab indicator pill in Telegram 13.5's Tab Bar).
+ */
++ (nullable UIView *)extractRestingPillFromLiquidLensView:(nullable id)lensView;
 
 @end
 

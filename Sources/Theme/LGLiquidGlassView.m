@@ -146,6 +146,14 @@ static BOOL lg_applyNativeCornerConfiguration(UIView *targetView, CGFloat tl, CG
     return (UIVisualEffect *)effect;
 }
 
++ (BOOL)applyCornerConfigurationToView:(UIView *)targetView
+                               topLeft:(CGFloat)tl
+                              topRight:(CGFloat)tr
+                           bottomRight:(CGFloat)br
+                            bottomLeft:(CGFloat)bl {
+    return lg_applyNativeCornerConfiguration(targetView, tl, tr, br, bl);
+}
+
 + (UIView *)glassFluidContainerWithSpacing:(CGFloat)spacing {
     Class containerCls = NSClassFromString(@"UIGlassContainerEffect");
     if (containerCls) {

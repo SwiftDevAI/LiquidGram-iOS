@@ -30,7 +30,160 @@ private struct LGNativeGlassSurface: UIViewRepresentable {
     }
 }
 
-// MARK: - iOS 27 Liquid Glass Switch (Refractive UIGlassEffect Droplet Thumb)
+// MARK: - Authentic System iOS 27 UIKit UISwitch & UISlider (100% Native Liquid Glass Controls)
+
+private struct LGSystemUISwitch: UIViewRepresentable {
+    @Binding var isOn: Bool
+    var onTint: UIColor? = nil
+
+    final class Coordinator: NSObject {
+        var parent: LGSystemUISwitch
+        init(_ parent: LGSystemUISwitch) {
+            self.parent = parent
+        }
+        @objc func valueChanged(_ sender: UISwitch) {
+            if parent.isOn != sender.isOn {
+                parent.isOn = sender.isOn
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeUIView(context: Context) -> UISwitch {
+        let sw = UISwitch()
+        sw.clipsToBounds = false
+        sw.setContentHuggingPriority(.required, for: .horizontal)
+        sw.setContentHuggingPriority(.required, for: .vertical)
+        sw.setContentCompressionResistancePriority(.required, for: .horizontal)
+        sw.setContentCompressionResistancePriority(.required, for: .vertical)
+        // Keep thumbTintColor == nil so iOS 27 renders the authentic Liquid Glass crystal lens thumb!
+        if let onTint {
+            sw.onTintColor = onTint
+        }
+        sw.isOn = isOn
+        sw.addTarget(context.coordinator, action: #selector(Coordinator.valueChanged(_:)), for: .valueChanged)
+        return sw
+    }
+
+    func updateUIView(_ uiView: UISwitch, context: Context) {
+        context.coordinator.parent = self
+        if uiView.onTintColor != onTint {
+            uiView.onTintColor = onTint
+        }
+        if uiView.isOn != isOn {
+            uiView.setOn(isOn, animated: true)
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UISwitch, context: Context) -> CGSize? {
+        uiView.intrinsicContentSize
+    }
+}
+
+private struct LGSystemUISlider: UIViewRepresentable {
+    @Binding var value: Double
+    let bounds: ClosedRange<Double>
+    var step: Double? = nil
+
+    final class Coordinator: NSObject {
+        var parent: LGSystemUISlider
+        init(_ parent: LGSystemUISlider) {
+            self.parent = parent
+        }
+
+        @objc func valueChanged(_ sender: UISlider) {
+            var next = Double(sender.value)
+            if let step = parent.step, step > 0 {
+                let steps = round((next - parent.bounds.lowerBound) / step)
+                next = min(parent.bounds.upperBound, max(parent.bounds.lowerBound, parent.bounds.lowerBound + steps * step))
+                if abs(Double(sender.value) - next) > 0.0001 {
+                    sender.setValue(Float(next), animated: false)
+                }
+            }
+            if abs(next - parent.value) > 0.0005 {
+                let crossedStep = (parent.step != nil) && (abs(next - parent.value) >= (parent.step! * 0.5))
+                parent.value = next
+                if crossedStep {
+                    UISelectionFeedbackGenerator().selectionChanged()
+                }
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeUIView(context: Context) -> UISlider {
+        let slider = UISlider()
+        slider.clipsToBounds = false
+        slider.isContinuous = true
+        slider.minimumValue = Float(bounds.lowerBound)
+        slider.maximumValue = Float(bounds.upperBound)
+        slider.value = Float(min(max(value, bounds.lowerBound), bounds.upperBound))
+        // IMPORTANT: Keep thumbTintColor == nil and thumbImage == nil so iOS 27 renders
+        // the 100% authentic system magnifying Liquid Glass capsule thumb!
+        slider.addTarget(context.coordinator, action: #selector(Coordinator.valueChanged(_:)), for: .valueChanged)
+        return slider
+    }
+
+    func updateUIView(_ uiView: UISlider, context: Context) {
+        context.coordinator.parent = self
+        if abs(Double(uiView.minimumValue) - bounds.lowerBound) > 0.0001 {
+            uiView.minimumValue = Float(bounds.lowerBound)
+        }
+        if abs(Double(uiView.maximumValue) - bounds.upperBound) > 0.0001 {
+            uiView.maximumValue = Float(bounds.upperBound)
+        }
+        if !uiView.isTracking && abs(Double(uiView.value) - value) > 0.0005 {
+            uiView.setValue(Float(min(max(value, bounds.lowerBound), bounds.upperBound)), animated: false)
+        }
+    }
+}
+
+private struct LGSystemUISliderRow: View {
+    @Binding var value: Double
+    let bounds: ClosedRange<Double>
+    var step: Double? = nil
+    var isDark: Bool
+
+    var body: some View {
+        ZStack {
+            // Subtle iOS 27 system tick dots along the track when stepped (matching system reference)
+            if let step, step > 0 {
+                GeometryReader { proxy in
+                    let count = Int(round((bounds.upperBound - bounds.lowerBound) / step))
+                    if count > 1 && count <= 24 {
+                        let pad: CGFloat = 16
+                        let usableW = max(1, proxy.size.width - pad * 2)
+                        let span = max(0.0001, bounds.upperBound - bounds.lowerBound)
+                        let frac = CGFloat((value - bounds.lowerBound) / span)
+                        ForEach(0...count, id: \.self) { idx in
+                            let f = CGFloat(idx) / CGFloat(count)
+                            Circle()
+                                .fill(
+                                    f <= frac + 0.001
+                                        ? Color.white.opacity(0.65)
+                                        : Color.primary.opacity(isDark ? 0.28 : 0.20)
+                                )
+                                .frame(width: 4, height: 4)
+                                .position(x: pad + usableW * f, y: proxy.size.height * 0.5)
+                        }
+                    }
+                }
+                .allowsHitTesting(false)
+            }
+
+            LGSystemUISlider(value: $value, bounds: bounds, step: step)
+        }
+        .frame(height: 38)
+    }
+}
+
+// MARK: - Hybrid M3-Shaped Liquid Glass Switch (M3 Geometry + UIGlassEffect Material)
 
 private struct LGLiquidGlassToggleRow<LabelContent: View>: View {
     @Binding var isOn: Bool
@@ -650,7 +803,7 @@ private struct LGExpressiveStudioView: View {
         }
     }
 
-    // MARK: - Adaptive Toggle & Slider Helpers (Liquid Glass vs Hybrid vs Material 3)
+    // MARK: - Native System iOS 27 UISwitch & UISlider (Authentic UIKit Liquid Glass Controls)
 
     @ViewBuilder
     private func adaptiveToggle<LabelContent: View>(
@@ -660,15 +813,12 @@ private struct LGExpressiveStudioView: View {
         @ViewBuilder label: @escaping () -> LabelContent
     ) -> some View {
         if model.isPureLiquidGlass {
-            // Pure Apple iOS 27 Liquid Glass Switch (refractive droplet capsule)
-            LGLiquidGlassToggleRow(
-                isOn: isOn,
-                accentColor: colors.primary,
-                accentUIColor: palette.primary,
-                isDark: palette.isDark,
-                useM3Shape: false,
-                label: label
-            )
+            // Authentic system iOS 27 UIKit UISwitch (native Liquid Glass expanding water-droplet capsule)
+            HStack(spacing: 12) {
+                label()
+                Spacer(minLength: 0)
+                LGSystemUISwitch(isOn: isOn, onTint: nil)
+            }
         } else if model.isHybridM3Glass {
             // Hybrid: M3 Switch geometry & checkmark + Liquid Glass material
             LGLiquidGlassToggleRow(
@@ -695,15 +845,12 @@ private struct LGExpressiveStudioView: View {
         colors: ExpressiveColors
     ) -> some View {
         if model.isPureLiquidGlass {
-            // Pure Apple iOS 27 Liquid Glass Slider (capsule lens droplet thumb)
-            LGLiquidGlassSlider(
+            // Authentic system iOS 27 UIKit UISlider (native magnifying Liquid Glass capsule thumb + discrete step ticks)
+            LGSystemUISliderRow(
                 value: value,
                 bounds: bounds,
                 step: step,
-                accentColor: colors.primary,
-                accentUIColor: palette.primary,
-                isDark: palette.isDark,
-                useM3Shape: false
+                isDark: palette.isDark
             )
         } else if model.isHybridM3Glass {
             // Hybrid: M3 thick 16pt track & vertical bar shape + Liquid Glass material
@@ -1040,8 +1187,8 @@ private struct LGExpressiveStudioView: View {
             adaptiveTile(slot: .top, palette: palette, colors: colors) {
                 adaptiveToggle(isOn: $model.customUIEnabled, palette: palette, colors: colors) {
                     rowLabel(
-                        title: "Кастомный интерфейс чатов и списка",
-                        subtitle: "Применяет выбранный стиль к сообщениям и списку чатов",
+                        title: "Кастомный интерфейс всего Telegram",
+                        subtitle: "Применяет выбранный стиль ко вкладкам, панелям, настройкам, спискам и чатам",
                         colors: colors
                     )
                 }
